@@ -57,7 +57,8 @@ def condition_blocks(body):
 
 
 @cache
-def rendered_conditions(prod=PROD):
+def production_renderer(prod=PROD):
+    """Return production declarations and a Terraform-backed renderer for their expressions."""
     documents = [load_terraform(path) for path in sorted(prod.glob("*.tf"))]
     locals_ = {name: value for doc in documents for block in doc.get("locals", []) for name, value in block.items()}
     variables = {name: body["default"] for doc in documents for block in doc.get("variable", [])
@@ -91,7 +92,10 @@ def rendered_conditions(prod=PROD):
             return [rewrite(item) for item in value]
         return value
 
-    def render(value):
+    def render(value, each=None):
+        if each is not None:
+            locals_["iam_each"] = {"key": each[0], "value": each[1]}
+            value = json.loads(json.dumps(value).replace("each.", "local.iam_each."))
         selected = {"iam_result": rewrite(value)}
         pending = [selected["iam_result"]]
         while pending:
@@ -101,6 +105,22 @@ def rendered_conditions(prod=PROD):
                     pending.append(selected[name])
         return evaluate(selected, "local.iam_result", variables=variables)
 
+    return declarations, render
+
+
+def instances(render, body):
+    """Yield (each, key) per declared instance; each is None without for_each."""
+    if "for_each" not in body:
+        yield None, None
+        return
+    rendered = render(body["for_each"])
+    for key, value in (rendered.items() if isinstance(rendered, dict) else ((item, item) for item in rendered)):
+        yield (key, value), key
+
+
+@cache
+def rendered_conditions(prod=PROD):
+    declarations, render = production_renderer(prod)
     result = {}
     for address, body in declarations.items():
         if "_iam_" not in address:
@@ -110,10 +130,8 @@ def rendered_conditions(prod=PROD):
         for index, condition in enumerate(condition_blocks(body)):
             expression = condition["expression"]
             if "each." in expression:
-                instances = render(body["for_each"])
-                for key, value in instances.items():
-                    locals_["iam_each"] = {"key": key, "value": value}
-                    result[f"{address}[{json.dumps(key)}]/{index}"] = render(expression.replace("each.", "local.iam_each."))
+                for each, key in instances(render, body):
+                    result[f"{address}[{json.dumps(key)}]/{index}"] = render(expression, each)
             else:
                 result[f"{address}/{index}"] = render(expression)
     assert result, "No production IAM conditions discovered"
@@ -170,11 +188,7 @@ def test_split_preserves_exact_original_union():
 
 
 def test_new_prefixes_cannot_bypass_shared_condition_guard(tmp_path):
-    prod = tmp_path / "terraform/envs/prod"
-    prod.mkdir(parents=True)
-    for path in [*PROD.glob("*.tf"), *PROD.glob("*.json")]:
-        shutil.copyfile(path, prod / path.name)
-    shutil.copytree(PROD.parents[2] / "catalog", tmp_path / "catalog")
+    prod = copy_production(tmp_path)
     categories = tmp_path / "catalog/categories.yaml"
     # Exercise the actual YAML -> Terraform local -> rendered IAM boundary.
     categories.write_text(categories.read_text() + "\n" + "\n".join(
@@ -190,3 +204,75 @@ def test_expression_length_budget_counts_utf8_bytes():
     check_budget(" " * MAX_EXPRESSION_BYTES)
     with pytest.raises(AssertionError, match="expression bytes > repository budget"):
         check_budget("é" * (MAX_EXPRESSION_BYTES // 2 + 1))
+
+
+CUSTOM_ROLE_REFERENCE = re.compile(r"\$\{google_project_iam_custom_role\.(\w+)(\[each\.key\])?\.name\}")
+
+
+def hierarchical_namespace_folder_gaps(prod=PROD):
+    """Find custom-role grants that write objects but cannot create their HNS parent folders.
+
+    The shared bucket uses hierarchical namespace, so writing an object under a
+    path whose folder does not exist yet also requires storage.folders.create on
+    that folder resource. A grant missing either the permission or a folder
+    resource condition passes every run that writes into existing folders.
+    """
+    declarations, render = production_renderer(prod)
+    assert declarations["google_storage_bucket.shared_bucket"]["hierarchical_namespace"][0]["enabled"] is True
+    creators = {}
+    for address, body in declarations.items():
+        if address.startswith("google_project_iam_custom_role."):
+            for each, key in instances(render, body):
+                permissions = set(render(body["permissions"], each))
+                if "storage.objects.create" in permissions:
+                    creators[render(body["role_id"], each)] = (f"{address}[{json.dumps(key)}]", permissions)
+    assert creators, "No object-creating custom roles discovered"
+    gaps = [f"{label}: missing storage.folders.create"
+            for label, permissions in creators.values() if "storage.folders.create" not in permissions]
+    for address, body in declarations.items():
+        role = body.get("role", "") if address.split(".")[0].endswith("_iam_member") else ""
+        reference = CUSTOM_ROLE_REFERENCE.fullmatch(role)
+        if not reference and "/roles/" not in role:
+            continue
+        for each, key in instances(render, body):
+            if reference:
+                role_body = declarations[f"google_project_iam_custom_role.{reference[1]}"]
+                role_id = render(role_body["role_id"], each if reference[2] else None)
+            else:
+                role_id = render(role, each).rsplit("/", 1)[1]
+            if role_id not in creators:
+                continue
+            conditions = list(body.get("condition", []))
+            for block in body.get("dynamic", []):
+                if "condition" in block and render(block["condition"]["for_each"], each):
+                    conditions += block["condition"]["content"]
+            gaps += [f"{address}[{json.dumps(key)}]: condition excludes folder resources"
+                     for condition in conditions if "/folders/" not in render(condition["expression"], each)]
+    return gaps
+
+
+def test_object_writers_can_create_hierarchical_namespace_folders():
+    assert hierarchical_namespace_folder_gaps() == []
+
+
+def copy_production(tmp_path):
+    prod = tmp_path / "terraform/envs/prod"
+    prod.mkdir(parents=True)
+    for path in [*PROD.glob("*.tf"), *PROD.glob("*.json")]:
+        shutil.copyfile(path, prod / path.name)
+    shutil.copytree(PROD.parents[2] / "catalog", tmp_path / "catalog")
+    return prod
+
+
+def test_folder_gap_check_rejects_missing_permission_and_folder_condition(tmp_path):
+    prod = copy_production(tmp_path)
+    identities = prod / "github_job_identities.tf"
+    identities.write_text(identities.read_text().replace(', "storage.folders.create"]', "]", 1))
+    build = prod / "wdpa_monthly_build.tf"
+    build.write_text(build.read_text().replace(
+        "      \"resource.name.startsWith('projects/_/buckets/${var.bucket_name}/folders/_scratch/wdpa-builds/wdpa-monthly-')\",\n",
+        "", 1))
+    assert hierarchical_namespace_folder_gaps(prod) == [
+        'google_project_iam_custom_role.github_job["cleanup"]: missing storage.folders.create',
+        'google_storage_bucket_iam_member.wdpa_automatic_build_stager[null]: condition excludes folder resources',
+    ]
