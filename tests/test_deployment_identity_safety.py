@@ -118,7 +118,8 @@ def test_cleanup_has_no_canonical_publisher_authority():
     values = load_terraform(PROD / "github_job_identities.tf")["locals"][0]
     values["github_workflow_identities"] = registry
     permissions = evaluate(values, "local.github_job_permissions", variables={"github_repository": REPO})
-    assert set(permissions["cleanup"]) == {"storage.objects.list", "storage.objects.get", "storage.objects.create", "storage.objects.delete"}
+    assert set(permissions["cleanup"]) == {"storage.objects.list", "storage.objects.get", "storage.objects.create", "storage.objects.delete",
+                                           "storage.folders.create"}
     binding = resource("github_job_identities.tf", "google_project_iam_member", "github_job")
     condition = binding["dynamic"][0]["condition"]
     assert 'each.key == "cleanup"' in condition["for_each"]

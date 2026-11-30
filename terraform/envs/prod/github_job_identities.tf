@@ -16,7 +16,7 @@ locals {
     observer   = local.observer_permissions
     heartbeat  = local.observer_permissions
     reconciler = ["run.services.get", "monitoring.alerts.get"]
-    cleanup    = ["storage.objects.list", "storage.objects.get", "storage.objects.create", "storage.objects.delete"]
+    cleanup    = ["storage.objects.list", "storage.objects.get", "storage.objects.create", "storage.objects.delete", "storage.folders.create"]
     runtime = concat(local.observer_permissions, [
       "run.jobs.run", "run.jobs.runWithOverrides", "run.executions.cancel", "cloudscheduler.jobs.enable", "cloudscheduler.jobs.pause",
       "compute.urlMaps.get", "compute.urlMaps.invalidateCache", "compute.globalOperations.get",
