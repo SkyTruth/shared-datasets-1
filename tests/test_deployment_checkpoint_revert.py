@@ -257,7 +257,9 @@ def test_identity_fold_preserves_original_scopes_and_readiness_guards():
         'google_storage_bucket_iam_member.github_readonly_pending_publish_viewer',
     }
     repository = 'google_artifact_registry_repository.jobs'
-    assert set(combined['resources']) == original_resources | moved | scoped_readers | {repository}
+    # Age-based cleanup across all of _scratch/ is a create-only companion grant.
+    scratch_cleanup = {'google_project_iam_member.github_cleanup_scratch'}
+    assert set(combined['resources']) == original_resources | moved | scoped_readers | {repository} | scratch_cleanup
     assert combined['retired_resources'] == ['google_storage_bucket_iam_member.github_readonly_object_viewer_scoped']
     assert set(combined['prerequisites']) == set().union(*(row['prerequisites'] for row in original)) - {repository}
     from scripts.deployment_permissions import checks

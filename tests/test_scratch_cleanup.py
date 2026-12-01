@@ -30,7 +30,7 @@ def blob(
 
 class ScratchCleanupTests(unittest.TestCase):
     def test_groups_pending_publish_prefixes_by_asset_and_proposal(self):
-        proposals = scratch_cleanup.group_pending_blobs(
+        proposals = scratch_cleanup.group_scratch_blobs(
             [
                 blob("_scratch/pending-publishes/example-asset/pr-1/example-asset.fgb"),
                 blob("_scratch/pending-publishes/example-asset/pr-1/example-asset.pmtiles"),
@@ -45,13 +45,64 @@ class ScratchCleanupTests(unittest.TestCase):
         ])
         self.assertEqual(len(proposals[0].blobs), 2)
 
+    def test_groups_every_scratch_area_into_units(self):
+        units = scratch_cleanup.group_scratch_blobs(
+            [
+                blob("_scratch/"),
+                blob("_scratch/README.md"),
+                blob("_scratch/loose.txt"),
+                blob("_scratch/wdpa-builds/"),
+                blob("_scratch/benchmarks/run.tar"),
+                blob("_scratch/cleanup-audit/pending-publishes/example-asset/pr-1.json"),
+                blob("_scratch/cleanup-audit/wdpa-builds/exec-1/wdpa-marine.json"),
+                blob("_scratch/pending-publishes/example-asset/pr-1/nested/example-asset.fgb"),
+                blob("_scratch/translation-debt/example-asset/2026-10-01/es.csv"),
+                blob("_scratch/translation-debt/example-asset/2026-11-01/es.csv"),
+                blob("_scratch/wdpa-builds/exec-1/build-bundle.json"),
+                blob("_scratch/wdpa-builds/exec-1/wdpa-marine/"),
+                blob("_scratch/wdpa-builds/exec-1/wdpa-marine/wdpa-marine.fgb"),
+                blob("_scratch/wdpa-builds/exec-1/wdpa-marine/wdpa-marine.pmtiles"),
+            ]
+        )
+
+        self.assertEqual(
+            {unit.key: (unit.prefix, len(unit.blobs)) for unit in units},
+            {
+                "benchmarks/run.tar": ("_scratch/benchmarks/run.tar", 1),
+                "loose.txt": ("_scratch/loose.txt", 1),
+                "pending-publishes/example-asset/pr-1": ("_scratch/pending-publishes/example-asset/pr-1/", 1),
+                "translation-debt/example-asset/2026-10-01": ("_scratch/translation-debt/example-asset/2026-10-01/", 1),
+                "translation-debt/example-asset/2026-11-01": ("_scratch/translation-debt/example-asset/2026-11-01/", 1),
+                "wdpa-builds/exec-1/build-bundle.json": ("_scratch/wdpa-builds/exec-1/build-bundle.json", 1),
+                "wdpa-builds/exec-1/wdpa-marine": ("_scratch/wdpa-builds/exec-1/wdpa-marine/", 3),
+            },
+        )
+        self.assertEqual(units[2].marker_name, "_scratch/cleanup-audit/pending-publishes/example-asset/pr-1.json")
+
+    def test_held_review_evidence_is_exempt_from_age_cleanup(self):
+        now = dt.datetime(2026, 5, 17, tzinfo=dt.UTC)
+        cases = {
+            "_scratch/wdpa-builds/wdpa-monthly-abc/wdpa-terrestrial/identity-review.json": "keep",
+            "_scratch/wdpa-builds/wdpa-monthly-abc/wdpa-terrestrial/wdpa-terrestrial.fgb": "warn",
+            "_scratch/wdpa-builds/wdpa-monthly-abc/identity-review.json": "warn",
+            "_scratch/pending-publishes/example-asset/pr-1/identity-review.json": "warn",
+            f"_scratch/pending-publishes/eamlis-abandoned-mine-land-inventory/source-loss-{'a' * 64}/x.json": "keep",
+        }
+        for name, expected in cases.items():
+            with self.subTest(name=name):
+                unit = scratch_cleanup.group_scratch_blobs([blob(name, days_old=400)])[0]
+                decision = scratch_cleanup.classify_unit(
+                    unit, now=now, warn_age_days=60, delete_age_days=90, warning_marker=None
+                )
+                self.assertEqual(decision["action"], expected)
+
     def test_stale_prefix_warns_before_it_can_be_deleted(self):
         now = dt.datetime(2026, 5, 17, tzinfo=dt.UTC)
-        proposal = scratch_cleanup.group_pending_blobs(
+        proposal = scratch_cleanup.group_scratch_blobs(
             [blob("_scratch/pending-publishes/example-asset/pr-1/example-asset.fgb", days_old=95)]
         )[0]
 
-        decision = scratch_cleanup.classify_proposal(
+        decision = scratch_cleanup.classify_unit(
             proposal,
             now=now,
             warn_age_days=60,
@@ -64,7 +115,7 @@ class ScratchCleanupTests(unittest.TestCase):
 
     def test_stale_prefix_deletes_after_warning_if_no_file_changed(self):
         now = dt.datetime(2026, 5, 17, tzinfo=dt.UTC)
-        proposal = scratch_cleanup.group_pending_blobs(
+        proposal = scratch_cleanup.group_scratch_blobs(
             [
                 blob(
                     "_scratch/pending-publishes/example-asset/pr-1/example-asset.fgb",
@@ -81,7 +132,7 @@ class ScratchCleanupTests(unittest.TestCase):
             newest_updated=proposal.newest_blob.updated.isoformat(),
         )
 
-        decision = scratch_cleanup.classify_proposal(
+        decision = scratch_cleanup.classify_unit(
             proposal,
             now=now,
             warn_age_days=60,
@@ -94,7 +145,7 @@ class ScratchCleanupTests(unittest.TestCase):
 
     def test_changed_file_invalidates_prior_warning_marker(self):
         now = dt.datetime(2026, 5, 17, tzinfo=dt.UTC)
-        proposal = scratch_cleanup.group_pending_blobs(
+        proposal = scratch_cleanup.group_scratch_blobs(
             [
                 blob(
                     "_scratch/pending-publishes/example-asset/pr-1/example-asset.fgb",
@@ -111,7 +162,7 @@ class ScratchCleanupTests(unittest.TestCase):
             newest_updated=(proposal.newest_blob.updated - dt.timedelta(days=70)).isoformat(),
         )
 
-        decision = scratch_cleanup.classify_proposal(
+        decision = scratch_cleanup.classify_unit(
             proposal,
             now=now,
             warn_age_days=60,
@@ -142,8 +193,7 @@ def warning_for(obj, *, generation="55"):
         MARKER,
         generation,
         content=json.dumps({
-            "asset_slug": "example-asset",
-            "proposal_id": "pr-1",
+            "unit": "pending-publishes/example-asset/pr-1",
             "prefix": PREFIX,
             "warned_at": (NOW - dt.timedelta(days=30)).isoformat(),
             "newest_object_name": obj.name,
@@ -287,7 +337,7 @@ class ScratchCleanupAuditTests(unittest.TestCase):
                         self.assertEqual(client.deletes, [])
                         self.assertEqual(
                             client.listed_prefixes,
-                            [scratch_cleanup.PENDING_PREFIX, scratch_cleanup.WARNING_PREFIX],
+                            [scratch_cleanup.SCRATCH_PREFIX, scratch_cleanup.WARNING_PREFIX],
                         )
                         self.assertTrue(all(obj.name in client.objects for obj in pending))
 
@@ -331,6 +381,26 @@ class ScratchCleanupAuditTests(unittest.TestCase):
         second = self.audit(client)
         self.assertEqual(second["deletions"][0]["reason"], "stale-after-warning")
         self.assertEqual(client.deletes, [(obj.name, 101), (MARKER, 100)])
+
+    def test_non_pending_scratch_units_follow_the_same_warning_and_delete_policy(self):
+        build = StoredObject("_scratch/wdpa-builds/exec-1/wdpa-marine/wdpa-marine.fgb", "301", NOW - dt.timedelta(days=95))
+        bundle = StoredObject("_scratch/wdpa-builds/exec-1/build-bundle.json", "302", NOW - dt.timedelta(days=95))
+        fresh = StoredObject("_scratch/translation-debt/example-asset/2026-11-01/es.csv", "303", NOW - dt.timedelta(days=10))
+        readme = StoredObject("_scratch/README.md", "304", NOW - dt.timedelta(days=400))
+        client = FakeClient([build, bundle, fresh, readme])
+        first = self.audit(client)
+        self.assertEqual(first["deletion_count"], 0)
+        self.assertEqual(first["unit_count"], 3)
+        self.assertEqual(sorted(upload[0] for upload in client.uploads), [
+            "_scratch/cleanup-audit/wdpa-builds/exec-1/build-bundle.json.json",
+            "_scratch/cleanup-audit/wdpa-builds/exec-1/wdpa-marine.json",
+        ])
+        second = self.audit(client)
+        self.assertEqual(sorted(item["unit"] for item in second["deletions"]), [
+            "wdpa-builds/exec-1/build-bundle.json", "wdpa-builds/exec-1/wdpa-marine",
+        ])
+        self.assertEqual(second["deleted_object_count"], 2)
+        self.assertEqual(set(client.objects), {fresh.name, readme.name})
 
     def test_malformed_and_incomplete_marker_is_not_deletion_evidence(self):
         obj = StoredObject(PREFIX + "example-asset.fgb", "101", NOW - dt.timedelta(days=95))

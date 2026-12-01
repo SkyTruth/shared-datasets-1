@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit and clean stale shared-datasets scratch publish prefixes."""
+"""Audit and clean stale shared-datasets scratch units."""
 
 from __future__ import annotations
 
@@ -27,8 +27,14 @@ from scripts.gcs_asset import get_client
 
 
 DEFAULT_BUCKET = "skytruth-shared-datasets-1"
-PENDING_PREFIX = "_scratch/pending-publishes/"
-WARNING_PREFIX = "_scratch/cleanup-audit/pending-publishes/"
+SCRATCH_PREFIX = "_scratch/"
+WARNING_PREFIX = "_scratch/cleanup-audit/"
+# The bucket-level scratch README and folder placeholder are permanent.
+PERMANENT_NAMES = frozenset({"_scratch/", "_scratch/README.md"})
+# A unit is `_scratch/{area}/{a}/{b}`: a pending-publish proposal
+# (`pending-publishes/{asset}/{proposal}`), one realm of a WDPA build, or one
+# release of translation debt. Shallower files are their own unit.
+UNIT_DEPTH = 3
 DEFAULT_WARN_AGE_DAYS = 60
 DEFAULT_DELETE_AGE_DAYS = 90
 
@@ -53,11 +59,14 @@ class WarningMarker:
 
 
 @dataclass(frozen=True)
-class PendingProposal:
-    asset_slug: str
-    proposal_id: str
-    prefix: str
+class ScratchUnit:
+    key: str
     blobs: tuple[BlobRecord, ...]
+
+    @property
+    def prefix(self) -> str:
+        exact = SCRATCH_PREFIX + self.key
+        return exact if all(blob.name == exact for blob in self.blobs) else exact + "/"
 
     @property
     def newest_blob(self) -> BlobRecord:
@@ -69,7 +78,7 @@ class PendingProposal:
 
     @property
     def marker_name(self) -> str:
-        return f"{WARNING_PREFIX}{self.asset_slug}/{self.proposal_id}.json"
+        return f"{WARNING_PREFIX}{self.key}.json"
 
 
 def ensure_aware_utc(value: dt.datetime) -> dt.datetime:
@@ -97,42 +106,45 @@ def blob_record(blob: storage.Blob) -> BlobRecord:
     )
 
 
-def parse_pending_name(name: str) -> tuple[str, str] | None:
-    if not name.startswith(PENDING_PREFIX):
+def unit_key(name: str) -> str | None:
+    """Return the cleanup unit of one scratch object, or None when it is never cleaned."""
+    if not name.startswith(SCRATCH_PREFIX) or name in PERMANENT_NAMES or name.startswith(WARNING_PREFIX):
         return None
-    rest = name.removeprefix(PENDING_PREFIX)
-    parts = rest.split("/", 2)
-    if len(parts) != 3 or not all(parts):
+    parts = name.removeprefix(SCRATCH_PREFIX).split("/")
+    if len(parts) > UNIT_DEPTH:
+        return "/".join(parts[:UNIT_DEPTH])
+    if not parts[-1]:
+        # Folder placeholder above unit depth; it holds no data.
         return None
-    return parts[0], parts[1]
+    return "/".join(parts)
 
 
-def group_pending_blobs(blobs: list[BlobRecord]) -> list[PendingProposal]:
-    grouped: dict[tuple[str, str], list[BlobRecord]] = defaultdict(list)
+def group_scratch_blobs(blobs: list[BlobRecord]) -> list[ScratchUnit]:
+    grouped: dict[str, list[BlobRecord]] = defaultdict(list)
     for blob in blobs:
-        parsed = parse_pending_name(blob.name)
-        if parsed is None:
-            continue
-        grouped[parsed].append(blob)
-
-    proposals: list[PendingProposal] = []
-    for (asset_slug, proposal_id), proposal_blobs in sorted(grouped.items()):
-        prefix = f"{PENDING_PREFIX}{asset_slug}/{proposal_id}/"
-        proposals.append(
-            PendingProposal(
-                asset_slug=asset_slug,
-                proposal_id=proposal_id,
-                prefix=prefix,
-                blobs=tuple(sorted(proposal_blobs, key=lambda blob: blob.name)),
-            )
-        )
-    return proposals
+        key = unit_key(blob.name)
+        if key is not None:
+            grouped[key].append(blob)
+    return [
+        ScratchUnit(key=key, blobs=tuple(sorted(unit_blobs, key=lambda blob: blob.name)))
+        for key, unit_blobs in sorted(grouped.items())
+    ]
 
 
-def marker_matches_current_state(marker: WarningMarker | None, proposal: PendingProposal) -> bool:
+def retention_exemption(unit: ScratchUnit) -> str | None:
+    """Held review evidence stays until explicit reviewed cleanup."""
+    if re.fullmatch(r"pending-publishes/eamlis-abandoned-mine-land-inventory/source-loss-[0-9a-f]{64}", unit.key):
+        return "source-quality-review-evidence"
+    review_name = f"{SCRATCH_PREFIX}{unit.key}/identity-review.json"
+    if unit.key.startswith("wdpa-builds/") and any(blob.name == review_name for blob in unit.blobs):
+        return "identity-review-evidence"
+    return None
+
+
+def marker_matches_current_state(marker: WarningMarker | None, unit: ScratchUnit) -> bool:
     if marker is None:
         return False
-    newest = proposal.newest_blob
+    newest = unit.newest_blob
     return (
         marker.newest_object_name == newest.name
         and marker.newest_generation == newest.generation
@@ -140,23 +152,22 @@ def marker_matches_current_state(marker: WarningMarker | None, proposal: Pending
     )
 
 
-def classify_proposal(
-    proposal: PendingProposal,
+def classify_unit(
+    unit: ScratchUnit,
     *,
     now: dt.datetime,
     warn_age_days: int,
     delete_age_days: int,
     warning_marker: WarningMarker | None,
 ) -> dict[str, object]:
-    newest = proposal.newest_blob
+    newest = unit.newest_blob
     age_days = (ensure_aware_utc(now) - newest.updated).total_seconds() / 86400
-    warned_for_current_state = marker_matches_current_state(warning_marker, proposal)
+    warned_for_current_state = marker_matches_current_state(warning_marker, unit)
     base = {
-        "asset_slug": proposal.asset_slug,
-        "proposal_id": proposal.proposal_id,
-        "prefix": proposal.prefix,
-        "object_count": len(proposal.blobs),
-        "total_size": proposal.total_size,
+        "unit": unit.key,
+        "prefix": unit.prefix,
+        "object_count": len(unit.blobs),
+        "total_size": unit.total_size,
         "newest_object": newest.name,
         "newest_generation": newest.generation,
         "newest_updated": newest.updated.isoformat(),
@@ -164,8 +175,9 @@ def classify_proposal(
     }
 
     # This is an age-based abandonment policy, not proof of publication or PR status.
-    if proposal.asset_slug == "eamlis-abandoned-mine-land-inventory" and re.fullmatch(r"source-loss-[0-9a-f]{64}", proposal.proposal_id):
-        return {**base, "action": "keep", "reason": "source-quality-review-evidence"}
+    exemption = retention_exemption(unit)
+    if exemption is not None:
+        return {**base, "action": "keep", "reason": exemption}
     if age_days >= delete_age_days and warned_for_current_state:
         return {**base, "action": "delete", "reason": "stale-after-warning"}
     if age_days >= warn_age_days and not warned_for_current_state:
@@ -182,17 +194,12 @@ def list_records(client: storage.Client, *, bucket: str, prefix: str) -> list[Bl
     return [blob_record(blob) for blob in client.list_blobs(bucket, prefix=prefix)]
 
 
-def load_warning_markers(client: storage.Client, *, bucket: str) -> dict[tuple[str, str], WarningMarker]:
-    markers: dict[tuple[str, str], WarningMarker] = {}
+def load_warning_markers(client: storage.Client, *, bucket: str) -> dict[str, WarningMarker]:
+    markers: dict[str, WarningMarker] = {}
     for blob in client.list_blobs(bucket, prefix=WARNING_PREFIX):
-        if not blob.name.endswith(".json"):
+        key = blob.name.removeprefix(WARNING_PREFIX).removesuffix(".json")
+        if not blob.name.endswith(".json") or not key:
             continue
-        rest = blob.name.removeprefix(WARNING_PREFIX)
-        parts = rest.split("/", 1)
-        if len(parts) != 2 or not parts[1].endswith(".json"):
-            continue
-        asset_slug = parts[0]
-        proposal_id = parts[1].removesuffix(".json")
         generation = object_generation(blob)
         try:
             payload = json.loads(blob.download_as_text(if_generation_match=int(generation)))
@@ -205,7 +212,7 @@ def load_warning_markers(client: storage.Client, *, bucket: str) -> dict[tuple[s
             # Invalid evidence cannot authorize deletion. Retain the observed
             # marker generation so a new warning can replace it with a CAS.
             payload = {}
-        markers[(asset_slug, proposal_id)] = WarningMarker(
+        markers[key] = WarningMarker(
             name=blob.name,
             generation=generation,
             newest_object_name=payload.get("newest_object_name", ""),
@@ -219,21 +226,20 @@ def write_warning_marker(
     client: storage.Client,
     *,
     bucket: str,
-    proposal: PendingProposal,
+    unit: ScratchUnit,
     now: dt.datetime,
     existing_marker: WarningMarker | None,
 ) -> None:
-    newest = proposal.newest_blob
+    newest = unit.newest_blob
     payload = {
-        "asset_slug": proposal.asset_slug,
-        "proposal_id": proposal.proposal_id,
-        "prefix": proposal.prefix,
+        "unit": unit.key,
+        "prefix": unit.prefix,
         "warned_at": ensure_aware_utc(now).isoformat(),
         "newest_object_name": newest.name,
         "newest_generation": newest.generation,
         "newest_updated": newest.updated.isoformat(),
     }
-    blob = client.bucket(bucket).blob(proposal.marker_name)
+    blob = client.bucket(bucket).blob(unit.marker_name)
     kwargs = {"if_generation_match": 0}
     if existing_marker is not None:
         kwargs = {"if_generation_match": int(existing_marker.generation)}
@@ -266,11 +272,11 @@ def append_markdown_summary(path: Path, summary: dict[str, object]) -> None:
     lines = [
         "## Scratch Cleanup Audit",
         "",
-        f"- Pending prefixes scanned: `{summary['proposal_count']}`",
+        f"- Scratch units scanned: `{summary['unit_count']}`",
         f"- Warning candidates: `{len(summary['warnings'])}`",
         f"- Deletion candidates: `{len(summary['deletions'])}`",
         f"- Objects deleted: `{summary['deleted_object_count']}`",
-        f"- Prefixes kept: `{len(summary['kept'])}`",
+        f"- Units kept: `{len(summary['kept'])}`",
         f"- Dry run: `{summary['dry_run']}`",
     ]
     for heading, key in (("Warning candidates", "warnings"), ("Deletion candidates", "deletions")):
@@ -297,23 +303,20 @@ def run_cleanup(
     apply_changes: bool,
     summary_path: Path | None = None,
 ) -> dict[str, object]:
-    pending_blobs = list_records(client, bucket=bucket, prefix=PENDING_PREFIX)
-    proposals = group_pending_blobs(pending_blobs)
+    units = group_scratch_blobs(list_records(client, bucket=bucket, prefix=SCRATCH_PREFIX))
     warning_markers = load_warning_markers(client, bucket=bucket)
 
-    decisions: list[dict[str, object]] = []
-    proposals_by_key = {(proposal.asset_slug, proposal.proposal_id): proposal for proposal in proposals}
-    for proposal in proposals:
-        marker = warning_markers.get((proposal.asset_slug, proposal.proposal_id))
-        decisions.append(
-            classify_proposal(
-                proposal,
-                now=now,
-                warn_age_days=warn_age_days,
-                delete_age_days=delete_age_days,
-                warning_marker=marker,
-            )
+    units_by_key = {unit.key: unit for unit in units}
+    decisions = [
+        classify_unit(
+            unit,
+            now=now,
+            warn_age_days=warn_age_days,
+            delete_age_days=delete_age_days,
+            warning_marker=warning_markers.get(unit.key),
         )
+        for unit in units
+    ]
 
     warnings = [decision for decision in decisions if decision["action"] == "warn"]
     deletions = [decision for decision in decisions if decision["action"] == "delete"]
@@ -321,37 +324,32 @@ def run_cleanup(
 
     if apply_changes:
         for warning in warnings:
-            proposal = proposals_by_key[(str(warning["asset_slug"]), str(warning["proposal_id"]))]
-            marker = warning_markers.get((proposal.asset_slug, proposal.proposal_id))
+            unit = units_by_key[str(warning["unit"])]
             write_warning_marker(
                 client,
                 bucket=bucket,
-                proposal=proposal,
+                unit=unit,
                 now=now,
-                existing_marker=marker,
+                existing_marker=warning_markers.get(unit.key),
             )
 
         deleted_object_count = 0
         for deletion in deletions:
-            proposal = proposals_by_key[(str(deletion["asset_slug"]), str(deletion["proposal_id"]))]
-            for blob in proposal.blobs:
+            unit = units_by_key[str(deletion["unit"])]
+            for blob in unit.blobs:
                 try:
                     delete_blob_record(client, bucket=bucket, blob=blob)
                     deleted_object_count += 1
                 except PreconditionFailed:
                     print(f"[red]Skipped changed object during cleanup:[/red] gs://{bucket}/{blob.name}")
-            delete_warning_marker(
-                client,
-                bucket=bucket,
-                marker=warning_markers.get((proposal.asset_slug, proposal.proposal_id)),
-            )
+            delete_warning_marker(client, bucket=bucket, marker=warning_markers.get(unit.key))
     else:
         deleted_object_count = 0
 
     summary = {
         "bucket": bucket,
-        "pending_prefix": PENDING_PREFIX,
-        "proposal_count": len(proposals),
+        "scratch_prefix": SCRATCH_PREFIX,
+        "unit_count": len(units),
         "warning_count": len(warnings),
         "deletion_count": len(deletions),
         "deleted_object_count": deleted_object_count,
@@ -368,16 +366,16 @@ def run_cleanup(
 @app.command("run")
 def run_command(
     bucket: str = typer.Option(DEFAULT_BUCKET, help="Shared datasets bucket name."),
-    warn_age_days: int = typer.Option(DEFAULT_WARN_AGE_DAYS, min=1, help="Warn when newest prefix object is this old."),
+    warn_age_days: int = typer.Option(DEFAULT_WARN_AGE_DAYS, min=1, help="Warn when the newest object in a scratch unit is this old."),
     delete_age_days: int = typer.Option(
         DEFAULT_DELETE_AGE_DAYS,
         min=1,
-        help="Delete stale prefixes after this age, but only after a matching warning marker.",
+        help="Delete stale scratch units after this age, but only after a matching warning marker.",
     ),
     apply_changes: bool = typer.Option(False, "--apply/--dry-run", help="Apply warning markers and deletions."),
     summary_path: Optional[Path] = typer.Option(None, help="Append a Markdown summary to this path."),
 ) -> None:
-    """Audit pending proposals using the age-based abandonment policy."""
+    """Audit scratch units using the age-based abandonment policy."""
     if warn_age_days >= delete_age_days:
         raise typer.BadParameter("warn-age-days must be less than delete-age-days")
     summary = run_cleanup(

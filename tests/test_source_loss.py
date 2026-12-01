@@ -387,8 +387,8 @@ def test_raw_control_mutation_and_copy_races_are_rejected():
 def test_quality_evidence_is_not_abandoned_by_age_cleanup():
     from scripts import scratch_cleanup
     from tests.test_scratch_cleanup import blob
-    proposal = scratch_cleanup.group_pending_blobs([blob(
+    proposal = scratch_cleanup.group_scratch_blobs([blob(
         f"_scratch/pending-publishes/{loss.SLUG}/source-loss-{'a' * 64}/candidate.json", days_old=400)])[0]
-    decision = scratch_cleanup.classify_proposal(proposal, now=dt.datetime(2026, 5, 17, tzinfo=dt.UTC),
+    decision = scratch_cleanup.classify_unit(proposal, now=dt.datetime(2026, 5, 17, tzinfo=dt.UTC),
         warn_age_days=60, delete_age_days=90, warning_marker=None)
     assert decision["action"] == "keep"

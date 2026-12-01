@@ -38,6 +38,11 @@ locals {
     "resource.name.startsWith('${local.shared_bucket_folder_resource_prefix}_scratch/pending-publishes/')",
     "resource.name.startsWith('${local.shared_bucket_object_resource_prefix}gcloud/tmp/parallel_composite_uploads/see_gcloud_storage_cp_help_for_details/')",
   ])
+  # The scheduled scratch cleanup audit owns age-based deletion across all of _scratch/.
+  scratch_cleanup_condition = join(" || ", [
+    "resource.name.startsWith('${local.shared_bucket_object_resource_prefix}_scratch/')",
+    "resource.name.startsWith('${local.shared_bucket_folder_resource_prefix}_scratch/')",
+  ])
   pending_publish_cleanup_condition = join(" || ", [
     "resource.name.startsWith('${local.shared_bucket_object_resource_prefix}_scratch/pending-publishes/')",
     "resource.name.startsWith('${local.shared_bucket_folder_resource_prefix}_scratch/pending-publishes/')",

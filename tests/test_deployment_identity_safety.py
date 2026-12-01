@@ -29,7 +29,8 @@ def resource(filename, kind, name):
 def storage_condition(expression):
     locals_ = load_terraform(PROD / "canonical_mutation_iam.tf")["locals"][0]
     values = {key: locals_[key] for key in ("shared_bucket_object_resource_prefix", "shared_bucket_folder_resource_prefix",
-              "canonical_mutation_publisher_condition", "pending_publish_source_condition", "pending_publish_cleanup_condition")}
+              "canonical_mutation_publisher_condition", "pending_publish_source_condition", "pending_publish_cleanup_condition",
+              "scratch_cleanup_condition")}
     values["canonical_dataset_top_level_prefixes"] = ["100-test/"]
     values["condition"] = expression
     return evaluate(values, "local.condition", variables={"bucket_name": "fixture"}).replace("resource.name", "assertion.name")
@@ -124,18 +125,31 @@ def test_cleanup_has_no_canonical_publisher_authority():
     condition = binding["dynamic"][0]["condition"]
     assert 'each.key == "cleanup"' in condition["for_each"]
     assert condition["content"][0]["expression"] == "resource.name == 'projects/_/buckets/${var.bucket_name}' || (${local.pending_publish_cleanup_condition})"
+    scratch = resource("github_job_identities.tf", "google_project_iam_member", "github_cleanup_scratch")
+    assert scratch["role"] == '${google_project_iam_custom_role.github_job["cleanup"].name}'
+    assert scratch["member"] == 'serviceAccount:${google_service_account.github_job["cleanup"].email}'
+    assert scratch["condition"][0]["expression"] == "resource.name == 'projects/_/buckets/${var.bucket_name}' || (${local.scratch_cleanup_condition})"
+
+
+def cleanup_expressions():
+    original = resource("github_job_identities.tf", "google_project_iam_member", "github_job")
+    scratch = resource("github_job_identities.tf", "google_project_iam_member", "github_cleanup_scratch")
+    return original["dynamic"][0]["condition"]["content"][0]["expression"], scratch["condition"][0]["expression"]
 
 
 @pytest.mark.parametrize("name,allowed", [
-    ("_scratch/pending-publishes/asset/proposal/data.fgb", True), ("_scratch/cleanup-audit/pending-publishes/warning.json", True),
-    ("gcloud/tmp/parallel_composite_uploads/see_gcloud_storage_cp_help_for_details/part", True),
-    ("100-test/asset/latest/data.fgb", False), ("_catalog/web/catalog.json", False),
-    ("000-system/terraform/state/prod/default.tfstate", False),
+    ("_scratch/pending-publishes/asset/proposal/data.fgb", (True, True)),
+    ("_scratch/cleanup-audit/pending-publishes/warning.json", (True, True)),
+    ("_scratch/wdpa-builds/wdpa-monthly-abc/wdpa-marine/wdpa-marine.fgb", (False, True)),
+    ("_scratch/translation-debt/asset/2026-11-01/es.csv", (False, True)),
+    ("gcloud/tmp/parallel_composite_uploads/see_gcloud_storage_cp_help_for_details/part", (True, False)),
+    ("_scratchy/data.fgb", (False, False)),
+    ("100-test/asset/latest/data.fgb", (False, False)), ("_catalog/web/catalog.json", (False, False)),
+    ("000-system/terraform/state/prod/default.tfstate", (False, False)),
 ])
 def test_cleanup_condition_rejects_canonical_and_state_objects(name, allowed):
-    binding = resource("github_job_identities.tf", "google_project_iam_member", "github_job")
-    expression = binding["dynamic"][0]["condition"]["content"][0]["expression"]
-    assert cel(storage_condition(expression), {"name": "projects/_/buckets/fixture/objects/" + name}) is allowed
+    target = {"name": "projects/_/buckets/fixture/objects/" + name}
+    assert tuple(cel(storage_condition(expression), target) for expression in cleanup_expressions()) == allowed
 
 
 @pytest.mark.parametrize("case,accepted", [

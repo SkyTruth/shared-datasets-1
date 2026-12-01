@@ -82,7 +82,7 @@ offers a local canonical installation command. See the
 
 `finalize_promoted_release_metadata.py` binds prepared metadata to observed promoted artifacts and replaces only the captured generation; use inside protected publication, never as a local recovery shortcut. Interface: `uv run python scripts/finalize_promoted_release_metadata.py --help`.
 
-`scratch_cleanup.py` audits abandoned pending-publish prefixes using the [standing age/generation policy](../.claude/skills/gcp-shared-datasets/references/scratch-cleanup.md). Its scheduled workflow owns authorized cleanup. Interface: `uv run python scripts/scratch_cleanup.py --help`.
+`scratch_cleanup.py` audits abandoned `_scratch/` units using the [standing age/generation policy](../.claude/skills/gcp-shared-datasets/references/scratch-cleanup.md). Its scheduled workflow owns authorized cleanup. Interface: `uv run python scripts/scratch_cleanup.py --help`.
 
 `dataset_alerts.py` checks schema compatibility and prepares dataset notifications; use read-only checks before publication. The [alert policy](../docs/alert-routing.md#dataset-and-repository-notifications) owns send behavior. Interface: `uv run python scripts/dataset_alerts.py --help`.
 

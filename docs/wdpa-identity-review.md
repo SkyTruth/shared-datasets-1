@@ -64,9 +64,10 @@ other build bytes remain outside that grant. The API further restricts the
 execution, asset, filename and exact generation. Preview readers retain their
 existing permissions. Do not cite scratch URIs as dataset contracts.
 
-Retention is **until explicit reviewed cleanup**. There is no automatic expiry
-for this prefix in the current Terraform or scratch-cleanup policy. The
-pending-publishes abandonment policy does not apply to `wdpa-builds/` evidence.
+Retention is **until explicit reviewed cleanup**. The standing
+[scratch cleanup](../.claude/skills/gcp-shared-datasets/references/scratch-cleanup.md)
+exempts any `wdpa-builds/{execution}/{asset-slug}/` unit that holds this bundle;
+other WDPA build staging follows its 60-day warning and 90-day deletion policy.
 Keep the exact bundle reference with the decision PR so later retries or a new
 baseline cannot replace its review context. Any eventual cleanup must identify
 individual objects and generations through the existing reviewed delete path.
