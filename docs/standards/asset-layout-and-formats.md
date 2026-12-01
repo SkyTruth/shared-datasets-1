@@ -126,6 +126,8 @@ chunked array products where COG would be a poor access pattern.
     identity-ledgers/{sha256}.json   # EAMLIS permanent identity allocations only
 ```
 
+Superseded publication checkpoints follow the [publication input retention contract](../../.claude/skills/gcp-shared-datasets/references/publication-input-retention.md).
+
 Minimum valid asset:
 
 ```text

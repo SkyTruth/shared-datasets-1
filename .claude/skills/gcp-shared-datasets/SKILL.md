@@ -138,6 +138,7 @@ Record the observed generation, or confirmed absence for no-clobber creation.
 
 For text editing, large-transfer recovery, diagnostics, FUSE limitations or a
 412 failure, read [object operations](references/object-operations.md).
+For superseded publication checkpoints, read the [publication input retention contract](references/publication-input-retention.md).
 For standing scratch abandonment policy, read [scratch cleanup](references/scratch-cleanup.md).
 For partial approved publication, use the publish skill's recovery route.
 Vector artifacts and identity decisions belong to the publish skill's

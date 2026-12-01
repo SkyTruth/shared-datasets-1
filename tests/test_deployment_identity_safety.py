@@ -13,7 +13,7 @@ from scripts.release_contracts import role_permissions
 
 from identity_policy_helpers import cel
 from terraform_helpers import evaluate, load_terraform, resources
-from workflow_helpers import load_workflow
+from workflow_helpers import load_workflow, workflow_triggers
 
 ROOT = Path(__file__).resolve().parents[1]
 PROD = ROOT / "terraform/envs/prod"
@@ -227,3 +227,46 @@ def test_role_permission_contract_uses_hcl_declarations_not_comment_decoys(tmp_p
 ''')
     assert role_permissions(tmp_path, 'roles.tf', 'reader') == {'storage.objects.get', 'storage.objects.list'}
     assert role_permissions(tmp_path, 'roles.tf', 'missing') == set()
+
+
+def test_retention_workflow_uses_only_the_main_protected_identity():
+    filename = "publication-input-retention.yml"
+    workflow = load_workflow(ROOT / ".github/workflows" / filename)
+    assert workflow_triggers(workflow)["workflow_dispatch"]["inputs"]["dry_run"]["default"] is True
+    assert workflow_triggers(workflow)["schedule"]
+    job = workflow["jobs"]["retention"]
+    assert job["environment"] == "shared-datasets-production"
+    assert job["concurrency"]["group"] == "publication-input-retention"
+    assert "refs/heads/main" in job["steps"][0]["run"]
+    auth = next(step for step in job["steps"] if step.get("uses") == pinned("google-github-actions/auth@v3"))
+    assert auth["with"]["service_account"] == "shared-datasets-retention@shared-datasets-1.iam.gserviceaccount.com"
+    registry = json.loads((PROD / "github-workflow-identities.json").read_text())
+    assert [identity for identity, workflows in registry.items() if filename in workflows] == ["retention"]
+
+
+def test_retention_iam_roots_and_cel_boundaries():
+    from scripts.publication_input_retention import MANAGED_ROOTS
+
+    filename = "github_job_identities.tf"
+    retention_iam = "publication_input_retention_iam.tf"
+    values = load_terraform(PROD / retention_iam)["locals"][0]
+    assert set(values["publication_retention_roots"]) == set(MANAGED_ROOTS.values())
+    binding = resource(filename, "google_project_iam_member", "github_job")
+    read = binding["dynamic"][1]["condition"]["content"][0]["expression"]
+    delete = resource(retention_iam, "google_project_iam_member", "github_retention_delete")["condition"][0]["expression"]
+    expressions = [evaluate({**values, "condition": condition}, "local.condition",
+                            variables={"bucket_name": "fixture"}).replace("resource.name", "assertion.name")
+                   for condition in (read, delete)]
+    root = MANAGED_ROOTS["wdpa-marine"]
+    bucket = "projects/_/buckets/fixture"
+    cases = {
+        bucket: (True, False),
+        f"{bucket}/objects/{root}/publications/inputs/key/0.fgb": (True, True),
+        f"{bucket}/objects/{root}/publications/inputs/key/0.catalog.json": (True, False),
+        f"{bucket}/objects/{root}/publications/state.json": (True, False),
+        f"{bucket}/objects/{root}-x/publications/inputs/key/0.fgb": (False, False),
+        f"{bucket}/objects/{root}/latest/0.fgb": (False, False),
+        f"{bucket}/objects/_catalog/ingestion-holds/mpatlas-zone-assessments.json": (True, False),
+    }
+    for name, allowed in cases.items():
+        assert tuple(cel(expression, {"name": name}) for expression in expressions) == allowed

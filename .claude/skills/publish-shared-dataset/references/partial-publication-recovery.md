@@ -40,6 +40,7 @@ retain claim, reservation, captured inputs, checkpoints and pinned executor.
 A new execution/date or reset counter cannot abandon ownership. Consult
 `deploy-scheduled-ingestion` and the owning job's runtime contract; report a
 specific blocker if the original execution cannot resume.
+Superseded publication checkpoints follow the [publication input retention contract](../../gcp-shared-datasets/references/publication-input-retention.md).
 
 ## MPAtlas after both task attempts fail
 

@@ -16,6 +16,7 @@ locals {
     observer   = local.observer_permissions
     heartbeat  = local.observer_permissions
     reconciler = ["run.services.get", "monitoring.alerts.get"]
+    retention  = ["storage.objects.list", "storage.objects.get"]
     cleanup    = ["storage.objects.list", "storage.objects.get", "storage.objects.create", "storage.objects.delete", "storage.folders.create"]
     runtime = concat(local.observer_permissions, [
       "run.jobs.run", "run.jobs.runWithOverrides", "run.executions.cancel", "cloudscheduler.jobs.enable", "cloudscheduler.jobs.pause",
@@ -49,6 +50,13 @@ resource "google_project_iam_member" "github_job" {
     content {
       title      = "scratch_bucket_listing"
       expression = "resource.name == 'projects/_/buckets/${var.bucket_name}' || (${local.pending_publish_cleanup_condition})"
+    }
+  }
+  dynamic "condition" {
+    for_each = each.key == "retention" ? [true] : []
+    content {
+      title      = "publication_retention_reads"
+      expression = "resource.name == 'projects/_/buckets/${var.bucket_name}' || (${local.publication_retention_reads}) || resource.name == '${local.publication_retention_prefix}_catalog/ingestion-holds/mpatlas-zone-assessments.json'"
     }
   }
 }

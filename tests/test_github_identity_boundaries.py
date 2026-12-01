@@ -48,7 +48,7 @@ def auth_accounts(value, job):
 
 
 def declared_workflows():
-    found = {name: set() for name in ('terraform', 'publisher', 'preview', 'observer', 'recovery', 'runtime', 'heartbeat', 'reconciler', 'cleanup', 'bucket_reader', 'pr_plan')}
+    found = {name: set() for name in ('terraform', 'publisher', 'preview', 'observer', 'recovery', 'runtime', 'heartbeat', 'reconciler', 'cleanup', 'retention', 'bucket_reader', 'pr_plan')}
     for path in (ROOT / '.github/workflows').glob('*.yml'):
         value = load_workflow(path)
         for job in value['jobs'].values():

@@ -263,7 +263,7 @@ def audit_freshness(api, *, now):
     # GitHub's status filters can omit completed runs. Check conclusions locally.
     query = urlencode({"branch": "main", "per_page": 100,
                        "created": ">=" + (now - timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ")})
-    for filename in ("bucket-hygiene-audit.yml", "scratch-cleanup-audit.yml"):
+    for filename in ("bucket-hygiene-audit.yml", "scratch-cleanup-audit.yml", "publication-input-retention.yml"):
         runs = api.pages(f"{API_ROOT}/actions/workflows/{filename}/runs?{query}", field="workflow_runs")
         if not any(run.get("path") == ".github/workflows/" + filename and run.get("conclusion") == "success"
                    and alerts.verify_source_event(api, run)

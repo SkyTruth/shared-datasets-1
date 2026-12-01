@@ -71,6 +71,7 @@ be newer than the latest release.
 New publications use the shared durable executor. The first managed run adopts
 its verified baseline without changing data or IDs. All input bytes are staged
 under the asset's `publications/inputs/` before an immutable intent is captured.
+Superseded publication checkpoints follow the [publication input retention contract](../../.claude/skills/gcp-shared-datasets/references/publication-input-retention.md).
 Task retries in the same `CLOUD_RUN_EXECUTION`, configuration and image-bound
 `SHARED_DATASETS_EXECUTOR_SHA` resume the original receipt before reading source
 data. They use only captured input generations and original destination
