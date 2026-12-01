@@ -20,6 +20,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from google.api_core.exceptions import GoogleAPIError, NotFound
 from google.cloud import storage
 
+from ingestion.common import translation_source as translation_csv
 from ingestion.common import feature_metadata, lifecycle, publication_readiness, published_baseline, release_index
 from ingestion.common import source_fingerprint as fingerprints
 from ingestion.common.source_fingerprint import digest as stable_hash
@@ -64,7 +65,7 @@ PMTILES_PROPERTIES = (feature_metadata.FEATURE_ID_COLUMN,)
 TRANSLATION_LOCALES, TRANSLATION_FIELDS = catalog_csv.translation_config(
     ASSET_SLUG, Path(__file__).resolve().parents[2] / "catalog/shared-datasets-catalog.csv",
 )
-RELEASE_SUFFIXES = (*feature_metadata.VECTOR_BUNDLE_SUFFIXES, ".metadata-translations.csv",
+RELEASE_SUFFIXES = (*feature_metadata.VECTOR_BUNDLE_SUFFIXES, *translation_csv.SUFFIXES,
                     *(f".metadata.{locale}.ndjson.gz" for locale in TRANSLATION_LOCALES))
 
 
@@ -583,24 +584,32 @@ def _build_asset_output(
     return AssetOutput(**values) if identity_reservation is None else KeyedAssetOutput(**values, reservation=identity_reservation)
 
 
-def translation_input(publisher: GcsPublisher, workdir: Path, *, gate=None):
-    translation_source = workdir / f"{ASSET.slug}.metadata-translations.csv"
-    source_inputs = []
+def translation_input(publisher: GcsPublisher, workdir: Path, *, gate=None, baseline=None):
+    translation_source = workdir / (ASSET.slug + translation_csv.SUFFIX)
     if gate is not None and gate.state.get("identity", {}).get("phase") == "prepared":
         from ingestion.eamlis_monthly.identity_translations import prepare_translation_source
-        return prepare_translation_source(gate, translation_source, fields=TRANSLATION_FIELDS, locales=TRANSLATION_LOCALES)
-    blob = publisher.bucket.blob(ASSET.latest_object(".metadata-translations.csv"))
-    try:
-        blob.reload()
-    except NotFound:
-        with translation_source.open("w", encoding="utf-8", newline="") as handle:
-            csv.writer(handle).writerow((*localization.REQUIRED_TRANSLATION_COLUMNS, *localization.OPTIONAL_TRANSLATION_COLUMNS))
-    else:
+        return prepare_translation_source(gate, translation_source,
+                                          fields=TRANSLATION_FIELDS, locales=TRANSLATION_LOCALES)
+    for suffix in translation_csv.SUFFIXES:
+        blob = publisher.bucket.blob(ASSET.latest_object(suffix))
+        try:
+            blob.reload()
+        except NotFound:
+            continue
         generation = int(blob.generation)
-        blob.download_to_filename(str(translation_source), if_generation_match=generation)
-        source_inputs.append({"uri": f"gs://{publisher.bucket.name}/{blob.name}", "generation": generation,
-                              "sha256": sha256_file(translation_source)})
-    return translation_source, source_inputs
+        downloaded = workdir / (ASSET.slug + suffix)
+        blob.download_to_filename(str(downloaded), if_generation_match=generation)
+        source_inputs = [{"uri": f"gs://{publisher.bucket.name}/{blob.name}", "generation": generation,
+                          "sha256": sha256_file(downloaded)}]
+        if suffix == translation_csv.LEGACY_SUFFIX:
+            with downloaded.open("rb") as source, translation_source.open("wb") as raw, translation_csv.gzip_writer(raw) as target:
+                shutil.copyfileobj(source, target)
+        return translation_source, source_inputs
+    if baseline is not None:
+        raise RuntimeError("published e-AMLIS baseline is missing its latest translation source (.csv.gz and .csv)")
+    with translation_csv.write_csv(translation_source) as handle:
+        csv.writer(handle).writerow((*localization.REQUIRED_TRANSLATION_COLUMNS, *localization.OPTIONAL_TRANSLATION_COLUMNS))
+    return translation_source, []
 
 
 def fingerprint_source(source: SourceState, extract: SourceExtract, translation_source: Path, *, identity_contract=None) -> SourceState:
@@ -652,7 +661,7 @@ def publish_changed_asset(
         object_metadata={"asset_slug": ASSET.slug, "run_date": record["run_date"],
                          "source_fingerprint_hash": record["source_fingerprint_hash"]},
         source_inputs=source_inputs, translations=localization.translations_payload(reports),
-        extra_suffix_paths=[(".metadata-translations.csv", translation_source),
+        extra_suffix_paths=[(translation_csv.SUFFIX, translation_source),
                             *((f".metadata.{r.locale}.ndjson.gz", Path(r.output_sidecar)) for r in reports)],
         identity=output.identity_metadata, geometry_hash_algorithm=output.geometry_hash_algorithm,
     )
@@ -819,7 +828,7 @@ class Refresh:
             "publication identity discovery did not complete: " + json.dumps(discovery, sort_keys=True))
         self.reservation = identity_state.reserve(self.gate,
             (feature["properties"] for feature in feature_metadata.iter_geojson_features(self.extract.geojson)), self.workdir)
-        self.translation_source, self.translation_inputs = translation_input(self.publisher, self.workdir, gate=self.gate)
+        self.translation_source, self.translation_inputs = translation_input(self.publisher, self.workdir, gate=self.gate, baseline=baseline)
         contract = keyed_identity.CONTRACT if self.reservation is not None else None
         _, metadata, _, _, records = prepare_metadata(self.source, self.extract, self.workdir, source.release, self.reservation)
         reconcile_translations(metadata, self.translation_source, source.release)
@@ -869,7 +878,7 @@ class Refresh:
                 geometry_hash_algorithm=self.output.geometry_hash_algorithm,
                 record=record,
                 source_inputs=self.source_inputs, translations=localization.translations_payload(self.reports),
-                extra_files=[(".metadata-translations.csv", self.translation_source),
+                extra_files=[(translation_csv.SUFFIX, self.translation_source),
                              *((f".metadata.{r.locale}.ndjson.gz", Path(r.output_sidecar)) for r in self.reports)],
                 source_input=self.extract.geojson,
                 evidence={"lifecycle_record": source_loss.digest(source_loss.encode(record))})

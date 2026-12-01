@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from ingestion.common import translation_source as translation_csv
 from ingestion.common import release_index
 from ingestion.common.release_feature_model import normalize_geometry_exact as normalized_geometry
 
@@ -77,7 +78,7 @@ def feature_digest(features: Iterable[Mapping[str, Any]]) -> str:
 
 
 def csv_digest(path: Path) -> str:
-    with path.open(encoding="utf-8-sig", newline="") as handle:
+    with translation_csv.open_csv(path, encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
         fields = reader.fieldnames
         if not fields or not all(fields) or len(set(fields)) != len(fields):

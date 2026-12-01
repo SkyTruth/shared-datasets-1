@@ -38,7 +38,7 @@ class IsSchemaTargetTests(unittest.TestCase):
         from scripts import gcs_asset
         root = CANONICAL_PATH.rsplit("/", 1)[0]
         plan = {"asset_slug": "demo-asset", "promotions": [make_promotion(destination_uri=f"{root}/demo-asset{suffix}")
-            for suffix in (".metadata-translations.csv", ".metadata.es.ndjson.gz", ".metadata.fr.ndjson.gz", ".manifest.json")]}
+            for suffix in (".metadata-translations.csv.gz", ".metadata.es.ndjson.gz", ".metadata.fr.ndjson.gz", ".manifest.json")]}
         with mock.patch.dict(os.environ, {"SHARED_DATASETS_BUCKET": BUCKET}), mock.patch.object(publish_workflow, "load_plan", return_value=plan), mock.patch.object(publish_workflow, "catalog_row", return_value={"translation_locales": "es;fr"}), mock.patch.object(publish_workflow.subprocess, "run") as process, mock.patch.object(gcs_asset, "get_client") as client:
             client.return_value.bucket.return_value.blob.return_value.download_as_bytes.return_value = b"{}"
             with self.assertRaises(model.ReleaseFeatureModelError):
@@ -68,7 +68,7 @@ class IsSchemaTargetTests(unittest.TestCase):
         prefix = f"gs://{BUCKET}/{publish_workflow.ASSET_ROOTS[slug]}"
         plan = {"asset_slug": slug, "promotions": [make_promotion(destination_uri=f"{prefix}/{directory}/{slug}{suffix}")
             for directory in ("latest", "releases/2026-10-01")
-            for suffix in (".manifest.json", ".metadata-translations.csv", *(f".metadata.{locale}.ndjson.gz" for locale in locales))]}
+            for suffix in (".manifest.json", ".metadata-translations.csv.gz", *(f".metadata.{locale}.ndjson.gz" for locale in locales))]}
         with mock.patch.dict(os.environ, {"SHARED_DATASETS_BUCKET": BUCKET}), mock.patch.object(publish_workflow, "load_plan", return_value=plan), mock.patch.object(publish_workflow, "promote_owned_translations") as owner, mock.patch.object(publish_workflow.subprocess, "run") as process:
             self.assertEqual(publish_workflow.main(["promote", "--plan-json", "unused.json"]), 0)
             owner.assert_called_once_with(plan)
@@ -81,7 +81,7 @@ class IsSchemaTargetTests(unittest.TestCase):
     def test_translation_promotions_require_every_maintained_locale_and_manifest(self):
         root = CANONICAL_PATH.rsplit("/", 1)[0]
         row = {"translation_locales": "es;fr"}
-        plan = {"asset_slug": "demo-asset", "promotions": [make_promotion(destination_uri=f"{root}/demo-asset.metadata-translations.csv")]}
+        plan = {"asset_slug": "demo-asset", "promotions": [make_promotion(destination_uri=f"{root}/demo-asset.metadata-translations.csv.gz")]}
         with self.assertRaisesRegex(PublicationError, "bundle is incomplete"):
             publish_workflow.validate_translation_bundles(plan, row)
         for suffix in (".metadata.es.ndjson.gz", ".metadata.fr.ndjson.gz", ".manifest.json"):

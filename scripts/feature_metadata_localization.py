@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import csv
 from contextlib import contextmanager
-import gzip
 import json
 import re
 import sqlite3
@@ -21,6 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from ingestion.common import translation_source as translation_csv
 from ingestion.common import release_feature_model
 from scripts import translation_local_io
 
@@ -150,8 +150,7 @@ def iter_translation_source(
 ) -> Iterable[TranslationRow]:
     if not path.exists():
         raise FeatureMetadataLocalizationError(f"translation source does not exist: {path}")
-    opener = gzip.open if path.suffix == ".gz" else open
-    with opener(path, "rt", newline="", encoding="utf-8") as handle:
+    with translation_csv.open_csv(path) as handle:
         reader = csv.DictReader(handle)
         fieldnames = list(reader.fieldnames or [])
         if not fieldnames:
@@ -598,12 +597,12 @@ def update_release_manifest(
     inputs = [canonical_sidecar, translation_source, *(Path(report.output_sidecar) for report in reports)]
     translation_local_io.validate_paths(inputs=inputs, outputs=[manifest_path])
     snapshots = translation_local_io.snapshots([*inputs, manifest_path], observed=expected)
-    language_paths = {prefix + ".metadata-translations.csv"}
+    language_paths = {prefix + suffix for suffix in translation_csv.SUFFIXES}
     locale_pattern = re.compile(re.escape(prefix) + r"\.metadata\.[a-z]{2,3}(?:_[a-z0-9]{2,8})*\.ndjson\.gz$")
     payload["artifacts"] = [artifact for artifact in payload["artifacts"]
                             if artifact["path"] not in language_paths and not locale_pattern.fullmatch(artifact["path"])]
     for role, suffix, path in [
-        ("metadata-translations", ".metadata-translations.csv", translation_source),
+        ("metadata-translations", translation_csv.SUFFIX if translation_source.suffix == ".gz" else translation_csv.LEGACY_SUFFIX, translation_source),
         *((f"metadata-{report.locale}", f".metadata.{report.locale}.ndjson.gz", Path(report.output_sidecar)) for report in reports),
     ]:
         payload["artifacts"].append({"role": role, "format": "metadata", "path": prefix + suffix,

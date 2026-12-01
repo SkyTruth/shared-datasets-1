@@ -287,7 +287,7 @@ def compare_legacy_sample(legacy, output, asset, memory, workdir):
         if semantic_summary(old) != semantic_summary(output.localized_metadata[locale]):
             raise RuntimeError(f"{asset.slug} legacy {locale} metadata differs")
     if wdpa.sha256_file(
-        localized / f"{asset.slug}.metadata-translations.csv"
+        localized / f"{asset.slug}.metadata-translations.csv.gz"
     ) != wdpa.sha256_file(output.metadata_translations):
         raise RuntimeError(f"{asset.slug} legacy canonical translation CSV differs")
     shutil.rmtree(metadata.parent)

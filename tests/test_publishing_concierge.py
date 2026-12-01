@@ -381,7 +381,7 @@ class PublishingConciergeTests(unittest.TestCase):
                 ("example.metadata.ndjson.gz", "metadata_sidecar_v1", "feature-metadata-sidecar"),
                 ("example.schema.json", "release_schema_v1", "schema"),
                 ("example.manifest.json", "release_manifest_v1", "manifest"),
-                ("example.metadata-translations.csv", "metadata_translations_csv_v1", "metadata-translations"),
+                ("example.metadata-translations.csv.gz", "metadata_translations_csv_v1", "metadata-translations"),
                 ("example.metadata.es.ndjson.gz", "localized_metadata_sidecar_v1", "localized-metadata-sidecar"),
             ]
             artifacts = []
@@ -405,7 +405,7 @@ class PublishingConciergeTests(unittest.TestCase):
                 ("example.metadata.ndjson.gz", "metadata_sidecar_v1", "feature-metadata-sidecar"),
                 ("example.schema.json", "release_schema_v1", "schema"),
                 ("example.manifest.json", "release_manifest_v1", "manifest"),
-                ("example.metadata-translations.csv", "metadata_translations_csv_v1", "metadata-translations"),
+                ("example.metadata-translations.csv.gz", "metadata_translations_csv_v1", "metadata-translations"),
                 ("example.metadata.es.ndjson.gz", "localized_metadata_sidecar_v1", "localized-metadata-sidecar"),
                 ("example.metadata.fr.ndjson.gz", "localized_metadata_sidecar_v1", "localized-metadata-sidecar"),
             ]
@@ -2236,10 +2236,10 @@ class PublishingConciergeTests(unittest.TestCase):
         objects = [
             *self._preview_fgb_uploaded_objects(),
             {
-                "uri": f"{release_prefix}example.metadata-translations.csv",
+                "uri": f"{release_prefix}example.metadata-translations.csv.gz",
                 "generation": "118",
                 "role": "metadata-translations",
-                "content_type": "text/csv",
+                "content_type": "application/gzip",
                 "cache_control": no_cache,
             },
             {
@@ -2267,10 +2267,10 @@ class PublishingConciergeTests(unittest.TestCase):
         objects = [
             *self._preview_fgb_uploaded_objects(),
             {
-                "uri": f"{release_prefix}example.metadata-translations.csv",
+                "uri": f"{release_prefix}example.metadata-translations.csv.gz",
                 "generation": "118",
                 "role": "metadata-translations",
-                "content_type": "text/csv",
+                "content_type": "application/gzip",
                 "cache_control": no_cache,
             },
             {

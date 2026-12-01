@@ -73,14 +73,17 @@ def validate_translation_bundles(plan: dict[str, Any], row: dict[str, str] | Non
     slug = plan["asset_slug"]
     locales = row["translation_locales"].split(";")
     targets = {item["destination_uri"] for item in plan["promotions"]}
-    names = {f"{slug}.metadata.ndjson.gz", f"{slug}.metadata-translations.csv", f"{slug}.manifest.json",
+    translation_names = {f"{slug}.metadata-translations.csv.gz", f"{slug}.metadata-translations.csv"}
+    names = {f"{slug}.metadata.ndjson.gz", *translation_names, f"{slug}.manifest.json",
              *(f"{slug}.metadata.{locale}.ndjson.gz" for locale in locales)}
     directories = {uri.rsplit("/", 1)[0] for uri in targets if uri.rsplit("/", 1)[1] in names}
     for directory in directories:
-        required_names = {f"{slug}.metadata-translations.csv", f"{slug}.manifest.json",
+        required_names = {f"{slug}.manifest.json",
                           *(f"{slug}.metadata.{locale}.ndjson.gz" for locale in locales)}
         missing = sorted(f"{directory}/{name}" for name in required_names if f"{directory}/{name}" not in targets)
         require(not missing, "reviewed translation bundle is incomplete: " + ", ".join(missing))
+        require(sum(f"{directory}/{name}" in targets for name in translation_names) == 1,
+                "reviewed translation bundle is incomplete or ambiguous: expected one translation source")
 
 
 def validate_publish_plan(plan):

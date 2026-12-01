@@ -14,6 +14,8 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from google.api_core.exceptions import NotFound, PreconditionFailed
 
 from ingestion.eamlis_monthly import run as eamlis
@@ -322,7 +324,7 @@ class EamlisMonthlyTests(unittest.TestCase):
         materialize = eamlis.localization.materialize_locale_sidecars
 
         def after_reconciliation(**kwargs):
-            with kwargs["translation_source"].open(newline="") as handle:
+            with eamlis.translation_csv.open_csv(kwargs["translation_source"]) as handle:
                 reconciled = list(csv.DictReader(handle))
             self.assertEqual(reconciled[:len(baseline)], baseline)
             self.assertEqual([r["locale"] for r in reconciled[len(baseline):]], ["es", "fr"])
@@ -749,3 +751,15 @@ def test_unchanged_source_skips_and_names_baseline_release():
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_translation_input_allows_empty_source_only_for_unpublished_asset(tmp_path):
+    bucket = FakeBucket()
+    publisher = GcsPublisher(FakeClient(bucket), bucket.name)
+    with pytest.raises(RuntimeError, match="published e-AMLIS baseline is missing"):
+        eamlis.translation_input(publisher, tmp_path, baseline=object())
+
+    path, inputs = eamlis.translation_input(publisher, tmp_path)
+    assert path.name.endswith(".metadata-translations.csv.gz")
+    assert not inputs
+    assert not eamlis.localization.read_translation_source(path)

@@ -109,8 +109,8 @@ files:
   format: ndjson_gzip
   role: metadata
   purpose: Generated Swahili metadata sidecar materialized from NAME translations
-- path: latest/iho-world-seas.metadata-translations.csv
-  format: csv
+- path: latest/iho-world-seas.metadata-translations.csv.gz
+  format: csv_gzip
   role: metadata
   purpose: Editable translation source keyed by feature_id, field, locale, and source-value hash
 - path: latest/iho-world-seas.schema.json
@@ -157,8 +157,8 @@ files:
   format: ndjson_gzip
   role: release
   purpose: Dated generated Swahili metadata sidecar
-- path: releases/YYYY-MM-DD/iho-world-seas.metadata-translations.csv
-  format: csv
+- path: releases/YYYY-MM-DD/iho-world-seas.metadata-translations.csv.gz
+  format: csv_gzip
   role: release
   purpose: Dated editable translation source
 - path: releases/YYYY-MM-DD/iho-world-seas.schema.json
@@ -223,7 +223,7 @@ generated from the same source layer for web-map display and feature lookup.
 | `latest/iho-world-seas.metadata.pt.ndjson.gz` | `ndjson_gzip` | `metadata` | Generated Portuguese metadata sidecar materialized from NAME translations |
 | `latest/iho-world-seas.metadata.pt_br.ndjson.gz` | `ndjson_gzip` | `metadata` | Generated Brazilian Portuguese metadata sidecar materialized from NAME translations |
 | `latest/iho-world-seas.metadata.sw.ndjson.gz` | `ndjson_gzip` | `metadata` | Generated Swahili metadata sidecar materialized from NAME translations |
-| `latest/iho-world-seas.metadata-translations.csv` | `csv` | `metadata` | Editable translation source keyed by feature_id, field, locale, and source-value hash |
+| `latest/iho-world-seas.metadata-translations.csv.gz` | `csv_gzip` | `metadata` | Editable translation source keyed by feature_id, field, locale, and source-value hash |
 | `latest/iho-world-seas.schema.json` | `json` | `metadata` | Release feature metadata schema for field projection |
 | `latest/iho-world-seas.manifest.json` | `json` | `metadata` | Release manifest tying source input, artifacts, checksums, IDs, validation, and index-load policy |
 | `releases/YYYY-MM-DD/iho-world-seas.fgb` | `fgb` | `release` | Dated canonical release |
@@ -235,7 +235,7 @@ generated from the same source layer for web-map display and feature lookup.
 | `releases/YYYY-MM-DD/iho-world-seas.metadata.pt.ndjson.gz` | `ndjson_gzip` | `release` | Dated generated Portuguese metadata sidecar |
 | `releases/YYYY-MM-DD/iho-world-seas.metadata.pt_br.ndjson.gz` | `ndjson_gzip` | `release` | Dated generated Brazilian Portuguese metadata sidecar |
 | `releases/YYYY-MM-DD/iho-world-seas.metadata.sw.ndjson.gz` | `ndjson_gzip` | `release` | Dated generated Swahili metadata sidecar |
-| `releases/YYYY-MM-DD/iho-world-seas.metadata-translations.csv` | `csv` | `release` | Dated editable translation source |
+| `releases/YYYY-MM-DD/iho-world-seas.metadata-translations.csv.gz` | `csv_gzip` | `release` | Dated editable translation source |
 | `releases/YYYY-MM-DD/iho-world-seas.schema.json` | `json` | `release` | Dated release feature schema |
 | `releases/YYYY-MM-DD/iho-world-seas.manifest.json` | `json` | `release` | Dated release manifest with artifact checksums and index-load policy |
 | `runs/YYYY-MM-DD.json` | `json` | `run-record` | Manual metadata-contract release run record |

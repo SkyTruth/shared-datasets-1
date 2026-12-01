@@ -7,6 +7,7 @@ import gzip
 import json
 from pathlib import Path
 
+from ingestion.common import translation_source as translation_csv
 from ingestion.common.source_fingerprint import Fingerprint, unordered_digest
 from ingestion.wdpa_monthly.translations import FIELDS, LOCALES
 
@@ -56,9 +57,7 @@ def retained_fingerprint(paths, facts, source_fields, workdir: Path):
     }
 
     def translation_rows():
-        with paths["metadata_translations"].open(
-            encoding="utf-8-sig", newline=""
-        ) as handle:
+        with translation_csv.open_csv(paths["metadata_translations"], encoding="utf-8-sig") as handle:
             reader = csv.DictReader(handle)
             for row in reader:
                 # Orphans remain meaningful translation-maintenance evidence.

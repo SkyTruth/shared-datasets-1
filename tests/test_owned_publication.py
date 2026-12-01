@@ -88,7 +88,7 @@ def translation_plan(store, asset):
     manifest = store.read_json(prefix + ".manifest.json").value
     plan = {"asset_slug": asset.slug, "promotions": []}
     proposal = str(len(store.events))
-    for suffix in (".metadata-translations.csv", *(f".metadata.{locale}.ndjson.gz" for locale in wdpa.translations.LOCALES), ".manifest.json"):
+    for suffix in (".metadata-translations.csv.gz", *(f".metadata.{locale}.ndjson.gz" for locale in wdpa.translations.LOCALES), ".manifest.json"):
         uri = prefix + suffix
         if suffix == ".manifest.json":
             data = p.canonical(manifest)
@@ -418,8 +418,8 @@ class OwnedPublicationTests(unittest.TestCase):
             self.assertIsNone(publisher.committed_artifacts(asset, suffixes=wdpa.translations.SUFFIXES))
             publish(publisher, asset, outputs_fixture(Path(temporary), asset))
             versions = publisher.committed_artifacts(asset, suffixes=wdpa.translations.SUFFIXES)
-            for suffix, version in versions.items():
-                self.assertEqual(version.identity(), store.inspect(f"gs://bucket/{asset.release_object(DATE, suffix)}").identity())
+            for version in versions.values():
+                self.assertEqual(version.identity(), store.inspect(version.path).identity())
 
     def test_translation_edit_preserves_identity_and_becomes_next_build_input(self):
         asset = wdpa.ASSETS[0]
@@ -441,7 +441,7 @@ class OwnedPublicationTests(unittest.TestCase):
             versions = editor.committed_artifacts(asset, suffixes=wdpa.translations.SUFFIXES)
             csv = versions[".metadata-translations.csv"]
             self.assertEqual(csv.identity(), store.inspect(csv.path).identity())
-            self.assertEqual(csv.sha256, p.digest(b"reviewed .metadata-translations.csv"))
+            self.assertEqual(csv.sha256, p.digest(b"reviewed .metadata-translations.csv.gz"))
             self.assertEqual(len(record["release_paths"]), 12)
             before_retry = list(store.events)
             self.assertEqual(editor.publish_translation_update(asset=asset, plan=plan), record)
@@ -501,7 +501,7 @@ class OwnedPublicationTests(unittest.TestCase):
                     plan = translation_plan(store, asset)
                     editor, _ = publisher_fixture(asset, execution=f"translation-{edit}", store=store)
                     record = editor.publish_translation_update(asset=asset, plan=plan)
-                    csv_uri = f"gs://bucket/{asset.release_object(DATE, '.metadata-translations.csv')}"
+                    csv_uri = f"gs://bucket/{asset.release_object(DATE, '.metadata-translations.csv.gz')}"
                     csv_hash = store.inspect(csv_uri).sha256
                     self.assertEqual(record["sha256"]["csv"], csv_hash)
                     index = store.read_json(f"gs://bucket/_catalog/releases/{asset.slug}.json").value

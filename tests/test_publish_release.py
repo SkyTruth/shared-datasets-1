@@ -223,8 +223,9 @@ class PublishReleaseTests(unittest.TestCase):
                     schema_reader=lambda _path: [], schema_compatibility_checker=skip_schema_compatibility)
             with self.assertRaisesRegex(publish_release.PublishReleaseError, "whole bundle"):
                 prepare()
-            source = publish_dir / "example-asset.metadata-translations.csv"
-            source.write_text(",".join(loc.REQUIRED_TRANSLATION_COLUMNS) + "\n")
+            source = publish_dir / "example-asset.metadata-translations.csv.gz"
+            with loc.translation_csv.write_csv(source) as handle:
+                handle.write(",".join(loc.REQUIRED_TRANSLATION_COLUMNS) + "\n")
             reports = loc.materialize_locale_sidecars(canonical_sidecar=paths["metadata"], translation_source=source,
                 output_dir=publish_dir, locales=["es", "fr"], translatable_fields={"name"})
             loc.update_release_manifest(paths["manifest"], canonical_sidecar=paths["metadata"], translation_source=source, reports=reports)
@@ -232,6 +233,13 @@ class PublishReleaseTests(unittest.TestCase):
             self.assertTrue({"metadata-translations", "metadata-es", "metadata-fr"} <= {item.format for item in plan.artifacts})
             result = publish_release.execute_publish_plan(plan, client=client, notify=False, update_schema_snapshot=False)
             self.assertEqual(len(result.release_objects), 8)
+            bucket = client.bucket(plan.bucket)
+            release_source = bucket.blob(f"{plan.asset_root}/releases/2026-05-01/{source.name}")
+            latest_source = bucket.blob(f"{plan.asset_root}/latest/{source.name}")
+            for blob in (release_source, latest_source):
+                self.assertEqual(blob.data, source.read_bytes())
+                self.assertEqual(blob.content_type, "application/gzip")
+                self.assertIsNone(getattr(blob, "content_encoding", None))
             manifest = json.loads(client.bucket(plan.bucket).blob(f"{plan.asset_root}/releases/2026-05-01/example-asset.manifest.json").data)
             self.assertEqual(manifest["translations"]["locales"]["fr"]["missing"], 1)
             for artifact in manifest["artifacts"]:

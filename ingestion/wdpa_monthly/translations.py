@@ -10,6 +10,7 @@ import gzip
 import hashlib
 from pathlib import Path
 
+from ingestion.common import translation_source as translation_csv
 from ingestion.common import publication as p
 from scripts import catalog_csv
 from scripts.feature_metadata_translation_reuse import open_memory
@@ -37,6 +38,7 @@ def download_source(bucket, version: p.ObjectVersion, destination: Path, *, comp
     digest, size = hashlib.sha256(), 0
     destination.parent.mkdir(parents=True, exist_ok=True)
     with bucket.blob(name, generation=version.generation).open("rb", chunk_size=8 * 1024 * 1024, if_generation_match=version.generation) as source, destination.open("xb") as raw:
+        # Preserve the byte representation of frozen legacy input evidence.
         target = gzip.GzipFile(filename="", fileobj=raw, mode="wb", compresslevel=1, mtime=0) if compress else raw
         try:
             while data := source.read(8 * 1024 * 1024):
@@ -75,7 +77,7 @@ def download_inputs(publisher, assets, workdir: Path):
         local_paths = {}
         for suffix, version in versions.items():
             path = workdir / "translation-inputs" / asset.slug / (asset.slug + suffix + (".gz" if suffix.endswith(".csv") else ""))
-            download_source(publisher.bucket, version, path, compress=suffix.endswith(".csv"))
+            download_source(publisher.bucket, version, path, compress=version.path.endswith(translation_csv.LEGACY_SUFFIX))
             local_paths[suffix] = str(path)
         sources.append({"asset_slug": asset.slug, "release": release, "canonical_sidecar": local_paths[SUFFIXES[0]], "translation_source": local_paths[SUFFIXES[1]],
                         "provenance": {suffix: version.identity() for suffix, version in versions.items()}})

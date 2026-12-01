@@ -101,8 +101,8 @@ files:
     format: "json"
     role: "metadata"
     purpose: "Release manifest"
-  - path: "latest/{asset-slug}.metadata-translations.csv"
-    format: "csv"
+  - path: "latest/{asset-slug}.metadata-translations.csv.gz"
+    format: csv_gzip
     role: "metadata_translation_source"
     purpose: "Optional editable localized feature metadata keyed by feature_id, field, locale, and source_value_hash"
   - path: "latest/{asset-slug}.metadata.{locale}.ndjson.gz"
@@ -144,7 +144,7 @@ top-level fields in the canonical metadata sidecar. `geometry_hash` is the
 stable geometry-equivalence key consumers may use after loading the sidecar to
 group or de-duplicate footprints.
 If the asset publishes localized display metadata, keep the editable translation
-source in `latest/{asset-slug}.metadata-translations.csv`, keyed by
+source in `latest/{asset-slug}.metadata-translations.csv.gz`, keyed by
 `feature_id`, `field`, `locale`, and `source_value_hash`, and list it with the
 generated locale-specific metadata sidecars in release metadata files. Resolve
 display labels through a locale sidecar, or the viewer’s same-origin sidecar metadata API; do not put `name` or declared

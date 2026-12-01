@@ -14,6 +14,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from ingestion.common import translation_source as translation_csv
 from ingestion.common import publication as p, release_index
 from ingestion.common.gcs import GcsPublisher
 from ingestion.common.identity_reset import ASSET_ROOTS, CONTRACT_ID, load_reset_candidate, translation_update_release
@@ -28,7 +29,7 @@ def validate_translation_template(payload, baseline, locales):
               {key: value for key, value in baseline.items() if key not in {"artifacts", "translations"}},
               "translation update cannot change release identity, schema, or source metadata")
     def base_artifacts(manifest):
-        return [entry for entry in manifest["artifacts"] if not entry["path"].endswith(".metadata-translations.csv")
+        return [entry for entry in manifest["artifacts"] if not entry["path"].endswith(translation_csv.SUFFIXES)
                 and not re.search(r"\.metadata\.[a-z]{2,3}(?:_[a-z0-9]{2,8})*\.ndjson\.gz$", entry["path"])]
     p.require(base_artifacts(payload) == base_artifacts(baseline), "translation update cannot change base artifact snapshots")
 
@@ -142,11 +143,13 @@ class OwnedGeneratedPublisher(GcsPublisher):
         old_results = {value["path"]: value for value in receipt.value["results"].values()} if legacy else {}
         for suffix in suffixes:
             path = prefix + suffix
+            if suffix == translation_csv.LEGACY_SUFFIX and (gzip_path := prefix + translation_csv.SUFFIX) in artifacts:
+                path = gzip_path
             entry = artifacts.get(path) or old_results.get(path)
             p.require(entry is not None, "committed translation source bundle is incomplete")
             # The downloader verifies these captured bytes once, while streaming.
-            results[path] = p.ObjectVersion(path, entry["generation"], str(entry["sha256"]).removeprefix("sha256:"), entry["size"])
-        return {suffix: results[prefix + suffix] for suffix in suffixes}
+            results[suffix] = p.ObjectVersion(path, entry["generation"], str(entry["sha256"]).removeprefix("sha256:"), entry["size"])
+        return results
 
     def reset_translation_supplement(self, asset):
         """Return the immutable first-build input approved by reset adoption."""
@@ -260,7 +263,8 @@ class OwnedGeneratedPublisher(GcsPublisher):
         template = staged.value
         validate_translation_template(template, baseline.value, locales)
         artifacts = {entry["path"]: entry for entry in template["artifacts"]}
-        suffixes = [("translation-source", ".metadata-translations.csv"), *((f"metadata-{locale.replace('_', '-')}", f".metadata.{locale}.ndjson.gz") for locale in locales)]
+        translation_suffix = next(suffix for suffix in translation_csv.SUFFIXES if any(path.endswith(suffix) for path in artifacts))
+        suffixes = [("translation-source", translation_suffix), *((f"metadata-{locale.replace('_', '-')}", f".metadata.{locale}.ndjson.gz") for locale in locales)]
         operations = []
         hash_roles = {"csv": "release-translation-source"}
         for role, suffix in suffixes:

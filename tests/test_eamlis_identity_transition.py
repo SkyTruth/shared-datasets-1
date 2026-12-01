@@ -451,8 +451,8 @@ def reviewed_translation_promotion(tmp_path):
     manifest = json.loads(bucket.blob(eamlis.ASSET.latest_object(".manifest.json")).data)
     canonical = tmp_path / "canonical.metadata.ndjson.gz"
     canonical.write_bytes(bucket.blob(eamlis.ASSET.release_object(dt.date(2026, 5, 2), ".metadata.ndjson.gz")).data)
-    translation = tmp_path / "reviewed.metadata-translations.csv"
-    with translation.open("w", newline="") as handle:
+    translation = tmp_path / "reviewed.metadata-translations.csv.gz"
+    with eamlis.translation_csv.write_csv(translation) as handle:
         writer = csv.DictWriter(handle, fieldnames=eamlis.translation_reuse.COLUMNS)
         writer.writeheader()
         writer.writerow({"feature_id": "1", "field": "PA_NAME", "locale": "es",
@@ -461,7 +461,7 @@ def reviewed_translation_promotion(tmp_path):
     reports = localization.materialize_locale_sidecars(canonical_sidecar=canonical, translation_source=translation,
         output_dir=tmp_path, locales=("es",), translatable_fields=set(eamlis.TRANSLATION_FIELDS),
         expected_asset_slug=quality.SLUG, expected_release="2026-05-02")
-    files = {".metadata-translations.csv": translation, ".metadata.es.ndjson.gz": Path(reports[0].output_sidecar)}
+    files = {".metadata-translations.csv.gz": translation, ".metadata.es.ndjson.gz": Path(reports[0].output_sidecar)}
     staged = {suffix: quality.immutable_file(bucket,
         f"_scratch/pending-publishes/{quality.SLUG}/reviewed-translations/{path.name}", path)
         for suffix, path in files.items()}

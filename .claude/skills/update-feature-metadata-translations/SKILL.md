@@ -1,6 +1,6 @@
 ---
 name: update-feature-metadata-translations
-description: Use when adding, editing, reviewing, regenerating, or publishing release-oriented feature metadata translations, including metadata-translations.csv source files and generated locale-specific .metadata.{locale}.ndjson.gz sidecars.
+description: Use when adding, editing, reviewing, regenerating, or publishing release-oriented feature metadata translations, including metadata-translations.csv.gz source files and generated locale-specific .metadata.{locale}.ndjson.gz sidecars.
 ---
 
 # Update Feature Metadata Translations
@@ -40,8 +40,12 @@ translations.
 Maintain editable translations in:
 
 ```text
-{asset-slug}.metadata-translations.csv
+{asset-slug}.metadata-translations.csv.gz
 ```
+
+Use the committed manifest’s source path when reading an existing release. Plain
+`.csv` remains readable for older releases. Publish new sources as
+`application/gzip` without a `Content-Encoding` header.
 
 The CSV columns are:
 
@@ -120,7 +124,7 @@ an external provider.
 UV_CACHE_DIR=.uv-cache uv run --with deep-translator --with tqdm \
   python scripts/feature_metadata_machine_translate.py \
   --canonical-sidecar "$WORK_ROOT/vector-assets/example-asset/publish/example-asset.metadata.ndjson.gz" \
-  --translation-source "$WORK_ROOT/vector-assets/example-asset/publish/example-asset.metadata-translations.csv" \
+  --translation-source "$WORK_ROOT/vector-assets/example-asset/publish/example-asset.metadata-translations.csv.gz" \
   --schema "$WORK_ROOT/vector-assets/example-asset/publish/example-asset.schema.json" \
   --locale es --locale fr \
   --field name --field designation \
@@ -143,7 +147,7 @@ UV_CACHE_DIR=.uv-cache uv run --with deep-translator --with tqdm \
    `.xlsx` shards of roughly 60,000 rows, measuring actual file sizes against
    the provider's current upload limits. Translate those document shards,
    then import the translated values back into
-   `{asset-slug}.metadata-translations.csv` while preserving the original
+   `{asset-slug}.metadata-translations.csv.gz` while preserving the original
    `feature_id`, `field`, `locale`, and `source_value_hash` keys.
    An estimated direct machine-translation run longer than 30 minutes is a
    reason to reconsider the method, not an automatic handoff to the user. Use
@@ -182,7 +186,7 @@ UV_CACHE_DIR=.uv-cache uv run --with deep-translator --with tqdm \
 ```bash
 UV_CACHE_DIR=.uv-cache uv run python scripts/feature_metadata_localization.py \
   --canonical-sidecar "$WORK_ROOT/vector-assets/example-asset/publish/example-asset.metadata.ndjson.gz" \
-  --translation-source "$WORK_ROOT/vector-assets/example-asset/publish/example-asset.metadata-translations.csv" \
+  --translation-source "$WORK_ROOT/vector-assets/example-asset/publish/example-asset.metadata-translations.csv.gz" \
   --schema "$WORK_ROOT/vector-assets/example-asset/publish/example-asset.schema.json" \
   --locale es --locale fr \
   --translatable-field name --translatable-field designation \

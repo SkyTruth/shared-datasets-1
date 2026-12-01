@@ -531,7 +531,8 @@ class WdpaBuildPipelineTests(unittest.TestCase):
             with gzip.open(outputs.metadata, "rt", encoding="utf-8") as handle:
                 sidecar = [json.loads(line) for line in handle if line.strip()]
             self.assertEqual([record["feature_id"] for record in sidecar], ["1", "2"])
-            translation_rows = outputs.metadata_translations.read_text(encoding="utf-8").strip().splitlines()
+            with gzip.open(outputs.metadata_translations, "rt", encoding="utf-8") as handle:
+                translation_rows = handle.read().strip().splitlines()
             self.assertEqual(len(translation_rows), 13)  # header + two features in six locales
             self.assertIn("feature_id", translation_rows[0])
             self.assertEqual(len(outputs.localized_metadata), 6)

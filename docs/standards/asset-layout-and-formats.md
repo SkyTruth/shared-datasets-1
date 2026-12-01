@@ -15,6 +15,7 @@ Only these canonical or supported formats are approved by default:
 | `pmtiles` | `.pmtiles` | Web map tiles and visualization artifacts |
 | `geojson` | `.geojson` | Small previews, small interchange files, debugging |
 | `ndgeojson` | `.ndgeojson` | Streamable vector interchange/debugging |
+| `csv_gzip` | `.metadata-translations.csv.gz` | Feature metadata translation sources only |
 | `csv` | `.csv` | Non-geometry tables only |
 | `metadata_sidecar_v1` | `.metadata.ndjson.gz` | Canonical feature metadata sidecar keyed by stable `feature_id` |
 | `release_schema_v1` | `.schema.json` | Release feature schema for sidecar/API field validation |
@@ -98,7 +99,7 @@ chunked array products where COG would be a poor access pattern.
     {asset-slug}.metadata.es.ndjson.gz # generated localized metadata view
     {asset-slug}.schema.json        # release-oriented vector schema
     {asset-slug}.manifest.json      # release-oriented vector manifest
-    {asset-slug}.metadata-translations.csv # optional editable translation source
+    {asset-slug}.metadata-translations.csv.gz # optional editable translation source
     manifest.json        # only for multi-object assets such as Zarr
   releases/
     YYYY-MM-DD/
@@ -107,7 +108,7 @@ chunked array products where COG would be a poor access pattern.
       {asset-slug}.metadata.es.ndjson.gz # generated localized metadata view
       {asset-slug}.schema.json        # release-oriented vector schema
       {asset-slug}.manifest.json      # release-oriented vector manifest
-      {asset-slug}.metadata-translations.csv # optional editable translation source
+      {asset-slug}.metadata-translations.csv.gz # optional editable translation source
       {asset-slug}.zarr/ # only for Zarr and other approved prefix formats
   previews/
     {asset-slug}-preview.png
@@ -246,7 +247,7 @@ Required release artifacts for vector releases:
 | `{asset-slug}.pmtiles` | Lightweight display artifact with geometry and `feature_id` only. |
 | `{asset-slug}.metadata.ndjson.gz` | Canonical durable metadata sidecar, one JSON object per `feature_id`, with top-level `feature_id`, `geometry_hash`, and `properties_hash`. |
 | `{asset-slug}.metadata.{locale}.ndjson.gz` | Optional generated locale-specific metadata view. Same row shape as the canonical sidecar, with translated display values already materialized into `properties`. |
-| `{asset-slug}.metadata-translations.csv` | Optional editable translation source keyed by `feature_id`, field name, locale, and source-value hash. |
+| `{asset-slug}.metadata-translations.csv.gz` | Optional editable translation source keyed by `feature_id`, field name, locale, and source-value hash. |
 | `{asset-slug}.schema.json` | Field names, types, nullable fields, reserved fields, and projection allowlist. |
 | `{asset-slug}.manifest.json` | Source inputs, artifact paths, checksums, destination generations for non-manifest artifacts, schema version, identity policy, validation, and dormant-index status. The manifest does not embed its own object generation. |
 
@@ -258,7 +259,10 @@ remain compatible with historical releases. Follow the sidecar serving contract 
 
 Locale-specific metadata sidecars are derived artifacts, not translation
 sources of truth. Maintain translations in a compact CSV source named
-`{asset-slug}.metadata-translations.csv` with these columns:
+`{asset-slug}.metadata-translations.csv.gz` with the columns below. New sources use
+deterministic gzip (level 6, zero timestamp, and empty filename) and
+`application/gzip`. Omit `Content-Encoding` so GCS serves the original bytes
+for checksum verification. Existing plain `.csv` sources remain readable.
 
 ```csv
 feature_id,field,locale,source_value_hash,value,review_state,notes
@@ -500,20 +504,20 @@ Current viewers use GCS sidecars. Release manifests/indexes retain the serialize
 ### Metadata Translation Sidecars
 
 Release-oriented metadata sidecar assets use the
-`{asset-slug}.metadata-translations.csv` source and generated
+`{asset-slug}.metadata-translations.csv.gz` source and generated
 `{asset-slug}.metadata.{locale}.ndjson.gz` views described above. Datasets
 without localized display metadata omit this metadata. Release-oriented PMTiles
 do not carry `name` or `name_*` properties; they carry only `feature_id`, and
 feature inspectors or apps resolve display labels through one materialized
 locale-specific metadata sidecar, or through the viewer’s same-origin sidecar metadata API. Any dataset that publishes localized display metadata must
 stage a translation CSV at
-`latest/{asset-slug}.metadata-translations.csv` and list it with the generated
+`latest/{asset-slug}.metadata-translations.csv.gz` and list it with the generated
 locale-specific metadata sidecars in the release metadata files.
 
 ```yaml
 files:
-  - path: latest/example-asset.metadata-translations.csv
-    format: csv
+  - path: latest/example-asset.metadata-translations.csv.gz
+    format: csv_gzip
     role: metadata_translation_source
   - path: latest/example-asset.metadata.es.ndjson.gz
     format: ndjson_gzip
@@ -544,7 +548,7 @@ sidecars under release and `latest/`, and rebuild the release index after
 promotion. For first uploads of release-oriented vector assets, maintainers
 must choose which locales and which metadata fields, if any, the agent should
 autogenerate before publish artifacts are considered complete; requested rows
-belong in `{asset-slug}.metadata-translations.csv`, not in the canonical
+belong in `{asset-slug}.metadata-translations.csv.gz`, not in the canonical
 metadata sidecar.
 
 Use `feature_identity` to document the selected identity policy:

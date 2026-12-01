@@ -55,9 +55,10 @@ def wdpa_build(work):
          "properties": {**dict.fromkeys(translations.FIELDS, f"fixture-{x}"), "SITE_PID": str(x), "SITE_ID": x, "MARINE": realm, "ISO3": "IND"}}
         for x, realm in ((1, "1"), (2, "0"))
     ]}))
-    metadata, translations_csv, memory = work / "old.metadata.ndjson.gz", work / "translations.csv", work / "translations.sqlite"
+    metadata, translations_csv, memory = work / "old.metadata.ndjson.gz", work / "translations.csv.gz", work / "translations.sqlite"
     model.write_metadata_sidecar([], metadata)
-    translations_csv.write_text(",".join(COLUMNS) + "\n")
+    with translations.translation_csv.write_csv(translations_csv) as handle:
+        handle.write(",".join(COLUMNS) + "\n")
     build_memory(database=memory, sources=[dict(asset_slug="wdpa-marine", release="2026-03-01",
         canonical_sidecar=str(metadata), translation_source=str(translations_csv))],
         fields=translations.FIELDS, locales=translations.LOCALES, source_key_fields=["SITE_PID"])

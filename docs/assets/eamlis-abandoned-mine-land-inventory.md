@@ -90,8 +90,8 @@ files:
   format: ndjson_gzip
   role: metadata
   purpose: Generated Spanish metadata sidecar materialized from PA_NAME translations
-- path: latest/eamlis-abandoned-mine-land-inventory.metadata-translations.csv
-  format: csv
+- path: latest/eamlis-abandoned-mine-land-inventory.metadata-translations.csv.gz
+  format: csv_gzip
   role: metadata
   purpose: Editable Spanish translation source keyed by feature_id, field, locale, and source-value hash
 - path: latest/eamlis-abandoned-mine-land-inventory.schema.json
@@ -118,8 +118,8 @@ files:
   format: ndjson_gzip
   role: release
   purpose: Dated generated Spanish metadata sidecar
-- path: releases/YYYY-MM-DD/eamlis-abandoned-mine-land-inventory.metadata-translations.csv
-  format: csv
+- path: releases/YYYY-MM-DD/eamlis-abandoned-mine-land-inventory.metadata-translations.csv.gz
+  format: csv_gzip
   role: release
   purpose: Dated editable Spanish translation source
 - path: releases/YYYY-MM-DD/eamlis-abandoned-mine-land-inventory.schema.json
@@ -179,14 +179,14 @@ The initial 2026-04-30 bucket release was converted from a supplied GeoJSON file
 | `latest/eamlis-abandoned-mine-land-inventory.pmtiles` | `pmtiles` | `companion` | Web map tiles generated from the same point features |
 | `latest/eamlis-abandoned-mine-land-inventory.metadata.ndjson.gz` | `ndjson_gzip` | `metadata` | Canonical feature metadata sidecar keyed by feature_id |
 | `latest/eamlis-abandoned-mine-land-inventory.metadata.es.ndjson.gz` | `ndjson_gzip` | `metadata` | Generated Spanish metadata sidecar materialized from PA_NAME translations |
-| `latest/eamlis-abandoned-mine-land-inventory.metadata-translations.csv` | `csv` | `metadata` | Editable Spanish translation source keyed by feature_id, field, locale, and source-value hash |
+| `latest/eamlis-abandoned-mine-land-inventory.metadata-translations.csv.gz` | `csv_gzip` | `metadata` | Editable Spanish translation source keyed by feature_id, field, locale, and source-value hash |
 | `latest/eamlis-abandoned-mine-land-inventory.schema.json` | `json` | `metadata` | Release feature metadata schema for field projection |
 | `latest/eamlis-abandoned-mine-land-inventory.manifest.json` | `json` | `metadata` | Release manifest tying source inputs, artifacts, checksums, IDs, validation, and index-load policy |
 | `releases/YYYY-MM-DD/eamlis-abandoned-mine-land-inventory.fgb` | `fgb` | `release` | Dated canonical releases |
 | `releases/YYYY-MM-DD/eamlis-abandoned-mine-land-inventory.pmtiles` | `pmtiles` | `release` | Dated map-tile releases |
 | `releases/YYYY-MM-DD/eamlis-abandoned-mine-land-inventory.metadata.ndjson.gz` | `ndjson_gzip` | `release` | Dated canonical metadata sidecar |
 | `releases/YYYY-MM-DD/eamlis-abandoned-mine-land-inventory.metadata.es.ndjson.gz` | `ndjson_gzip` | `release` | Dated generated Spanish metadata sidecar |
-| `releases/YYYY-MM-DD/eamlis-abandoned-mine-land-inventory.metadata-translations.csv` | `csv` | `release` | Dated editable Spanish translation source |
+| `releases/YYYY-MM-DD/eamlis-abandoned-mine-land-inventory.metadata-translations.csv.gz` | `csv_gzip` | `release` | Dated editable Spanish translation source |
 | `releases/YYYY-MM-DD/eamlis-abandoned-mine-land-inventory.schema.json` | `json` | `release` | Dated release feature schema |
 | `releases/YYYY-MM-DD/eamlis-abandoned-mine-land-inventory.manifest.json` | `json` | `release` | Dated release manifest with artifact checksums and index-load policy |
 | `runs/YYYY-MM-DD.json` | `json` | `run-record` | Scheduled ingestion run records |

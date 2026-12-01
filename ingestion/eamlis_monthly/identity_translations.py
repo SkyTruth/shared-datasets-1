@@ -8,6 +8,7 @@ import json
 import logging
 
 from ingestion.eamlis_monthly import identity, identity_state as state
+from ingestion.common import translation_source as translation_csv
 from ingestion.common.source_quality import EAMLIS as quality
 from scripts import feature_metadata_localization as localization
 from ingestion.common import release_feature_model as model
@@ -22,7 +23,7 @@ def remap(ledger, records, translation_source, destination, *, fields, locales, 
     assignments = ledger.ids
     report = {"matched": 0, "archived_unmapped": 0, "source": provenance}
     columns = (*localization.REQUIRED_TRANSLATION_COLUMNS, *localization.OPTIONAL_TRANSLATION_COLUMNS)
-    with destination.open("w", newline="", encoding="utf-8") as stream:
+    with translation_csv.write_csv(destination) as stream:
         writer = csv.DictWriter(stream, fieldnames=columns, lineterminator="\n")
         writer.writeheader()
         for row in localization.iter_translation_source(translation_source, translatable_fields=set(fields)):
@@ -44,7 +45,8 @@ def prepare_translation_source(guard, destination, *, fields, locales):
     marker = read_marker(guard.bucket)
     metadata_ref, csv_ref = marker["metadata_source"], marker["translation_source"]
     metadata = quality.pinned(guard.bucket.client, metadata_ref)
-    source = destination.with_name("legacy-translations.csv")
+    suffix = translation_csv.SUFFIX if csv_ref["path"].endswith(translation_csv.SUFFIX) else translation_csv.LEGACY_SUFFIX
+    source = destination.with_name("legacy" + suffix)
     source.write_bytes(quality.pinned(guard.bucket.client, csv_ref))
     records = (json.loads(line) for line in gzip.decompress(metadata).splitlines())
     ledger = state.ledger_for(guard, guard.state["identity"]["ledger"])

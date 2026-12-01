@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from ingestion.common import publication as p
+from ingestion.common import translation_source as translation_csv
 from ingestion.common import release_feature_model as model
 
 
@@ -34,7 +35,7 @@ def translation_update_release(plan, *, bucket, locales):
     p.require(len(dates) == 1, "translation update requires one concrete release")
     release = dates.pop()
     p.require(p.valid_date(release), "invalid translation update release")
-    suffixes = [".metadata-translations.csv", ".manifest.json", *(f".metadata.{locale}.ndjson.gz" for locale in locales)]
+    suffixes = [translation_csv.SUFFIX if any(target.endswith(translation_csv.SUFFIX) for target in targets) else translation_csv.LEGACY_SUFFIX, ".manifest.json", *(f".metadata.{locale}.ndjson.gz" for locale in locales)]
     expected = {f"{prefix}/{directory}/{slug}{suffix}" for directory in (f"releases/{release}", "latest") for suffix in suffixes}
     p.require(len(targets) == len(expected) and set(targets) == expected, "owned translation update requires exactly the CSV, declared locales, and both manifests")
     return release
