@@ -52,6 +52,17 @@ resource "google_project_iam_member" "github_job" {
     }
   }
 }
+# Age-based cleanup across all of _scratch/. IAM member conditions cannot change
+# in place, so this create-only grant sits beside the original pending-publish grant.
+resource "google_project_iam_member" "github_cleanup_scratch" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.github_job["cleanup"].name
+  member  = "serviceAccount:${google_service_account.github_job["cleanup"].email}"
+  condition {
+    title      = "scratch_cleanup"
+    expression = "resource.name == 'projects/_/buckets/${var.bucket_name}' || (${local.scratch_cleanup_condition})"
+  }
+}
 resource "google_service_account_iam_member" "github_job_wif" {
   for_each           = local.github_job_permissions
   service_account_id = google_service_account.github_job[each.key].name

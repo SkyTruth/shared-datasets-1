@@ -77,7 +77,7 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: shared-datasets-cleanup@shared-datasets-1.iam.gserviceaccount.com
 
-      - name: Audit and clean scratch pending publishes
+      - name: Audit and clean stale scratch units
         env:
           DRY_RUN_INPUT: ${{ inputs.dry_run || 'false' }}
         run: |
