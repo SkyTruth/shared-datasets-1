@@ -101,8 +101,8 @@ files:
   format: ndjson_gzip
   role: metadata
   purpose: Generated Spanish metadata sidecar materialized from NAME translations
-- path: latest/petrodata.metadata-translations.csv.gz
-  format: csv_gzip
+- path: latest/petrodata.metadata-translations.csv
+  format: csv
   role: metadata
   purpose: Editable Spanish translation source keyed by feature_id, field, locale, and source-value hash
 - path: latest/petrodata.schema.json
@@ -129,8 +129,8 @@ files:
   format: ndjson_gzip
   role: release
   purpose: Dated generated Spanish metadata sidecar
-- path: releases/YYYY-MM-DD/petrodata.metadata-translations.csv.gz
-  format: csv_gzip
+- path: releases/YYYY-MM-DD/petrodata.metadata-translations.csv
+  format: csv
   role: release
   purpose: Dated editable Spanish translation source
 - path: releases/YYYY-MM-DD/petrodata.schema.json
@@ -180,14 +180,14 @@ The source dataset represents generalized petroleum field locations as polygons,
 | `latest/petrodata.pmtiles` | `pmtiles` | `companion` | Metadata-lookup tiles generated from the same combined polygons with only feature_id properties |
 | `latest/petrodata.metadata.ndjson.gz` | `ndjson_gzip` | `metadata` | Canonical feature metadata sidecar keyed by feature_id |
 | `latest/petrodata.metadata.es.ndjson.gz` | `ndjson_gzip` | `metadata` | Generated Spanish metadata sidecar materialized from NAME translations |
-| `latest/petrodata.metadata-translations.csv.gz` | `csv_gzip` | `metadata` | Editable Spanish translation source keyed by feature_id, field, locale, and source-value hash |
+| `latest/petrodata.metadata-translations.csv` | `csv` | `metadata` | Editable Spanish translation source keyed by feature_id, field, locale, and source-value hash |
 | `latest/petrodata.schema.json` | `json` | `metadata` | Release feature metadata schema for field projection |
 | `latest/petrodata.manifest.json` | `json` | `metadata` | Release manifest tying source input, artifacts, checksums, IDs, validation, and index-load policy |
 | `releases/YYYY-MM-DD/petrodata.fgb` | `fgb` | `release` | Dated canonical release |
 | `releases/YYYY-MM-DD/petrodata.pmtiles` | `pmtiles` | `release` | Dated map-tile release |
 | `releases/YYYY-MM-DD/petrodata.metadata.ndjson.gz` | `ndjson_gzip` | `release` | Dated canonical metadata sidecar |
 | `releases/YYYY-MM-DD/petrodata.metadata.es.ndjson.gz` | `ndjson_gzip` | `release` | Dated generated Spanish metadata sidecar |
-| `releases/YYYY-MM-DD/petrodata.metadata-translations.csv.gz` | `csv_gzip` | `release` | Dated editable Spanish translation source |
+| `releases/YYYY-MM-DD/petrodata.metadata-translations.csv` | `csv` | `release` | Dated editable Spanish translation source |
 | `releases/YYYY-MM-DD/petrodata.schema.json` | `json` | `release` | Dated release feature schema |
 | `releases/YYYY-MM-DD/petrodata.manifest.json` | `json` | `release` | Dated release manifest with artifact checksums and index-load policy |
 <!-- END GENERATED files-table -->

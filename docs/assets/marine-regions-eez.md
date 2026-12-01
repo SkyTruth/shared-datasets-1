@@ -130,8 +130,8 @@ files:
   format: ndjson_gzip
   role: metadata
   purpose: Generated Swahili metadata sidecar materialized from GEONAME translations
-- path: latest/marine-regions-eez.metadata-translations.csv.gz
-  format: csv_gzip
+- path: latest/marine-regions-eez.metadata-translations.csv
+  format: csv
   role: metadata
   purpose: Editable translation source keyed by feature_id, field, locale, and source-value hash
 - path: latest/marine-regions-eez.schema.json
@@ -178,8 +178,8 @@ files:
   format: ndjson_gzip
   role: release
   purpose: Dated generated Swahili metadata sidecar
-- path: releases/YYYY-MM-DD/marine-regions-eez.metadata-translations.csv.gz
-  format: csv_gzip
+- path: releases/YYYY-MM-DD/marine-regions-eez.metadata-translations.csv
+  format: csv
   role: release
   purpose: Dated editable translation source
 - path: releases/YYYY-MM-DD/marine-regions-eez.schema.json
@@ -246,7 +246,7 @@ map lookup use.
 | `latest/marine-regions-eez.metadata.pt.ndjson.gz` | `ndjson_gzip` | `metadata` | Generated Portuguese metadata sidecar materialized from GEONAME translations |
 | `latest/marine-regions-eez.metadata.pt_br.ndjson.gz` | `ndjson_gzip` | `metadata` | Generated Brazilian Portuguese metadata sidecar materialized from GEONAME translations |
 | `latest/marine-regions-eez.metadata.sw.ndjson.gz` | `ndjson_gzip` | `metadata` | Generated Swahili metadata sidecar materialized from GEONAME translations |
-| `latest/marine-regions-eez.metadata-translations.csv.gz` | `csv_gzip` | `metadata` | Editable translation source keyed by feature_id, field, locale, and source-value hash |
+| `latest/marine-regions-eez.metadata-translations.csv` | `csv` | `metadata` | Editable translation source keyed by feature_id, field, locale, and source-value hash |
 | `latest/marine-regions-eez.schema.json` | `json` | `metadata` | Release feature metadata schema for field projection |
 | `latest/marine-regions-eez.manifest.json` | `json` | `metadata` | Release manifest tying source inputs, artifacts, checksums, IDs, validation, and index-load policy |
 | `releases/YYYY-MM-DD/marine-regions-eez.fgb` | `fgb` | `release` | Dated canonical release |
@@ -258,7 +258,7 @@ map lookup use.
 | `releases/YYYY-MM-DD/marine-regions-eez.metadata.pt.ndjson.gz` | `ndjson_gzip` | `release` | Dated generated Portuguese metadata sidecar |
 | `releases/YYYY-MM-DD/marine-regions-eez.metadata.pt_br.ndjson.gz` | `ndjson_gzip` | `release` | Dated generated Brazilian Portuguese metadata sidecar |
 | `releases/YYYY-MM-DD/marine-regions-eez.metadata.sw.ndjson.gz` | `ndjson_gzip` | `release` | Dated generated Swahili metadata sidecar |
-| `releases/YYYY-MM-DD/marine-regions-eez.metadata-translations.csv.gz` | `csv_gzip` | `release` | Dated editable translation source |
+| `releases/YYYY-MM-DD/marine-regions-eez.metadata-translations.csv` | `csv` | `release` | Dated editable translation source |
 | `releases/YYYY-MM-DD/marine-regions-eez.schema.json` | `json` | `release` | Dated release feature schema |
 | `releases/YYYY-MM-DD/marine-regions-eez.manifest.json` | `json` | `release` | Dated release manifest with artifact checksums and index-load policy |
 | `runs/YYYY-MM-DD.json` | `json` | `run-record` | Manual first-release run record |
