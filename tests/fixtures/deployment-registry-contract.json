@@ -106,7 +106,6 @@
   "prerequisites": {
     "Artifact Registry IAM sync": [],
     "Artifact Registry writer binding sync": [
-      "google_artifact_registry_repository.jobs",
       "google_project_service.required",
       "google_iam_workload_identity_pool.github",
       "module.github_readonly_service_account.google_service_account.this",

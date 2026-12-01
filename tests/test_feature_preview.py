@@ -275,8 +275,10 @@ class FeaturePreviewTests(unittest.TestCase):
         )
         self.assertEqual(
             [
+                "artifactregistry.repositories.get",
                 "artifactregistry.repositories.getIamPolicy",
                 "artifactregistry.repositories.setIamPolicy",
+                "artifactregistry.repositories.update",
             ],
             re.findall(r'"([^"]+)"', permissions.group("body")),
         )
