@@ -119,6 +119,24 @@ def test_project_operation_table_retains_action_restrictions(kind):
         checks(plan(row(kind, ["create" if kind == "google_iam_workload_identity_pool_provider" else "update" if kind != "google_monitoring_notification_channel" else "delete"], value)))
 
 
+@pytest.mark.parametrize(("actions", "repository_id", "allowed"), [
+    (["update"], "shared-datasets-jobs", True),
+    (["update"], "unregistered", False),
+    (["create"], "shared-datasets-jobs", False),
+    (["delete"], "shared-datasets-jobs", False),
+    (["delete", "create"], "shared-datasets-jobs", False),
+])
+def test_artifact_registry_repository_permission_boundary(actions, repository_id, allowed):
+    value = {"project": PROJECT, "location": "us-central1", "repository_id": repository_id}
+    saved = plan(row("google_artifact_registry_repository", actions, value))
+    if allowed:
+        url = f"https://artifactregistry.googleapis.com/v1/projects/{PROJECT}/locations/us-central1/repositories/{repository_id}:testIamPermissions"
+        assert checks(saved) == {url: ("artifactregistry.repositories.get", "artifactregistry.repositories.update")}
+    else:
+        with pytest.raises(ValueError, match="only in-place updates"):
+            checks(saved)
+
+
 class SavedPlanPermissionTests(unittest.TestCase):
     def test_declared_classes_reach_real_operation_validators_without_source_introspection(self):
         value = {"project": PROJECT, "location": "us-central1", "region": "us-central1", "name": "fixture",
@@ -135,7 +153,11 @@ class SavedPlanPermissionTests(unittest.TestCase):
                 fields = {key: field for key, field in value.items() if kind != "google_compute_url_map" or key != "service"}
                 if kind == "google_iam_workload_identity_pool":
                     fields["workload_identity_pool_id"] = "github-pr-plan"
-                checks(plan(row(kind, ["delete" if kind in retirement else "create"], fields, address=address)))
+                actions = ["delete" if kind in retirement else "create"]
+                if kind == "google_artifact_registry_repository":
+                    fields["repository_id"] = "shared-datasets-jobs"
+                    actions = ["update"]
+                checks(plan(row(kind, actions, fields, address=address)))
 
     def test_existing_url_map_update_requires_actual_map_and_backend_authority(self):
         value = {"project": PROJECT, "name": "shared-datasets-pmtiles-cdn", "default_service":
@@ -356,7 +378,8 @@ class ImageOperationPermissionTests(unittest.TestCase):
             "artifactregistry.repositories.uploadArtifacts", "artifactregistry.dockerimages.get",
             "artifactregistry.tags.get", "artifactregistry.tags.create", "artifactregistry.tags.update",
         })
-        self.assertTrue(set(required).isdisjoint(live.checks("artifact-registry")[0][1]))
+        self.assertEqual(set(required).intersection(live.checks("artifact-registry")[0][1]),
+                         {"artifactregistry.repositories.get"})
         self.assertFalse(any(permission.endswith(("delete", "setIamPolicy", "createOnPush")) for permission in required))
 
     def test_one_missing_upload_or_pull_permission_cannot_be_claimed_ready(self):

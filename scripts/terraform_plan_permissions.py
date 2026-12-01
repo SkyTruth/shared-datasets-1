@@ -48,7 +48,7 @@ google_logging_log_view google_monitoring_metric_descriptor
 google_service_account google_service_account_iam_member
 google_storage_bucket google_storage_bucket_iam_member google_storage_managed_folder
 google_storage_managed_folder_iam_member google_secret_manager_secret_iam_member
-google_artifact_registry_repository_iam_member google_cloud_run_v2_job google_cloud_run_v2_service
+google_artifact_registry_repository google_artifact_registry_repository_iam_member google_cloud_run_v2_job google_cloud_run_v2_service
 google_cloud_run_v2_job_iam_member google_cloud_run_v2_service_iam_member google_cloud_scheduler_job
 google_iap_web_cloud_run_service_iam_member google_compute_url_map terraform_data
 google_project_service
@@ -343,6 +343,12 @@ def plan_checks(plan, *, project_number, target=None):
                 project(current)
                 secret = resource_name(current.get("secret_id"), "secrets", "secret_id")
                 add(f"https://secretmanager.googleapis.com/v1/projects/{PROJECT}/secrets/{secret}:testIamPermissions", ("secretmanager.secrets.getIamPolicy", "secretmanager.secrets.setIamPolicy"))
+            elif kind == "google_artifact_registry_repository":
+                project(current)
+                region(current)
+                name = current.get("repository_id")
+                require(name == "shared-datasets-jobs" and action == "update", "only in-place updates to the shared jobs repository are authorized")
+                add(f"https://artifactregistry.googleapis.com/v1/projects/{PROJECT}/locations/{REGION}/repositories/{name}:testIamPermissions", ("artifactregistry.repositories.get", "artifactregistry.repositories.update"))
             elif kind == "google_artifact_registry_repository_iam_member":
                 project(current)
                 region(current)

@@ -256,11 +256,14 @@ def test_identity_fold_preserves_original_scopes_and_readiness_guards():
         'google_storage_bucket_iam_member.github_readonly_canonical_object_viewer',
         'google_storage_bucket_iam_member.github_readonly_pending_publish_viewer',
     }
-    assert set(combined['resources']) == original_resources | moved | scoped_readers
+    repository = 'google_artifact_registry_repository.jobs'
+    assert set(combined['resources']) == original_resources | moved | scoped_readers | {repository}
     assert combined['retired_resources'] == ['google_storage_bucket_iam_member.github_readonly_object_viewer_scoped']
-    assert set(combined['prerequisites']) == set().union(*(row['prerequisites'] for row in original))
+    assert set(combined['prerequisites']) == set().union(*(row['prerequisites'] for row in original)) - {repository}
     from scripts.deployment_permissions import checks
     expected = set(check for row in original for check in checks(row['readiness_target']))
+    registry_probe = checks('artifact-registry')[0]
+    expected = {check for check in expected if check[0] != registry_probe[0]} | {registry_probe}
     assert set(checks(combined['readiness_target'])) == expected
     assert combined['block_deletes'] is True
     assert combined['post_apply_wait_seconds'] == 120

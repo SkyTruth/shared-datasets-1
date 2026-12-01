@@ -158,7 +158,7 @@ class PermissionReadinessTests(unittest.TestCase):
         registry = permissions.checks("artifact-registry")
         self.assertEqual(len(registry), 1)
         self.assertIn("/locations/us-central1/repositories/shared-datasets-jobs:testIamPermissions", registry[0][0])
-        self.assertEqual(set(registry[0][1]), {"artifactregistry.repositories.getIamPolicy", "artifactregistry.repositories.setIamPolicy"})
+        self.assertEqual(set(registry[0][1]), {"artifactregistry.repositories.get", "artifactregistry.repositories.getIamPolicy", "artifactregistry.repositories.setIamPolicy", "artifactregistry.repositories.update"})
         bucket = permissions.checks("bucket-iam")
         self.assertIn("/b/skytruth-shared-datasets-1/iam/testPermissions?", bucket[0][0])
         self.assertIn("storage.buckets.setIamPolicy", bucket[0][1])
@@ -547,6 +547,9 @@ def test_registered_permission_probes_preserve_historical_endpoints():
             )]
         elif name == 'mpatlas-monthly':
             expected = [*expected, *fixture['translation-bootstrap']]
+        elif name == 'artifact-registry':
+            expected = [(url, sorted([*values, 'artifactregistry.repositories.get', 'artifactregistry.repositories.update']))
+                        for url, values in expected]
         assert permissions.checks(name) == [(url, tuple(values)) for url, values in expected]
     with pytest.raises(KeyError):
         permissions.checks('unregistered-target')
