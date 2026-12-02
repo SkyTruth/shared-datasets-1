@@ -150,6 +150,8 @@ def run_health_cli(tmp_path, api, identifier, cause, prior, *, bot=False):
             routes[prefix + '/actions/workflows/' + filename + '/runs'] = {'total_count': 0, 'workflow_runs': []}
     routes[prefix + '/actions/workflows/scratch-cleanup-audit.yml'] = {'id': 18, 'path': '.github/workflows/scratch-cleanup-audit.yml'}
     routes[prefix + '/actions/workflows/scratch-cleanup-audit.yml/runs'] = {'total_count': 0, 'workflow_runs': []}
+    routes[prefix + '/actions/workflows/publication-input-retention.yml'] = {'id': 19, 'path': '.github/workflows/publication-input-retention.yml'}
+    routes[prefix + '/actions/workflows/publication-input-retention.yml/runs'] = {'total_count': 0, 'workflow_runs': []}
     if prior:
         output = io.BytesIO()
         with zipfile.ZipFile(output, 'w') as archive:

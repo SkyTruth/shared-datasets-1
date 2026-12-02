@@ -73,6 +73,10 @@
       "schedule",
       "workflow_run"
     ],
+    "publication-input-retention.yml": [
+      "schedule",
+      "workflow_run"
+    ],
     "scratch-cleanup-audit.yml": [
       "schedule",
       "workflow_run"

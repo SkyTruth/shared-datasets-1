@@ -1,0 +1,5 @@
+{
+  "retain_days": 90,
+  "notice_days": 30,
+  "holds": []
+}

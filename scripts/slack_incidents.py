@@ -315,7 +315,7 @@ def source_observations(api, event, targets=None):
         return [from_job(run, job, targets, error_reader=job_error) for job in failures + successes]
     if run["conclusion"] != "success" and (not alerts.unattended(run) or event["repository"]["full_name"] != REPOSITORY):
         return []  # Supervised manual failures keep existing GitHub-only routing.
-    if alerts.WORKFLOW_PATHS[run["name"]] in {"bucket-hygiene-audit.yml", "scratch-cleanup-audit.yml"}:
+    if alerts.WORKFLOW_PATHS[run["name"]] in {"bucket-hygiene-audit.yml", "scratch-cleanup-audit.yml", "publication-input-retention.yml"}:
         return [from_workflow(run)]
     failed = [job for job in jobs if job["status"] == "completed" and job["conclusion"] in alerts.FAILED_CONCLUSIONS]
     failures = [job for job in failed if not reported_runtime_failure(api, run, job)]

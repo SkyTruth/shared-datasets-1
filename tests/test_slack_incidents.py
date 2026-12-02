@@ -773,6 +773,7 @@ def test_saved_recovery_requires_exact_signed_historical_status_not_latest_statu
 @pytest.mark.parametrize("name,recovered_name,filename", [
     ("Catalog viewer deploy", "Catalog / Viewer deploy", "catalog-viewer-deploy.yml"),
     ("Deployment terminal verification", "Deployments / Completion check", "deployment-verification.yml"),
+    ("Publication input retention", "Data / Publication input retention", "publication-input-retention.yml"),
     ("Scratch cleanup audit", "Data / Scratch cleanup audit", "scratch-cleanup-audit.yml"),
 ])
 def test_unattended_startup_failure_with_no_jobs_retains_workflow_identity(name, recovered_name, filename):

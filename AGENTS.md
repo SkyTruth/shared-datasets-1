@@ -171,6 +171,13 @@ why they are safe to remove. Never broad-delete the shared temp root.
 
 Remote GCS objects:
 
+- Publication input checkpoints under `publications/inputs/` are executor
+  operational state. Only `publication-input-retention.yml` authenticated as
+  `shared-datasets-retention` may delete superseded inputs. Keep adoption
+  evidence, inputs of the current or newer release, inputs of active or
+  incomplete receipts, referenced reusable staged inputs, orphans, and all
+  objects outside `publications/inputs/`.
+
 - Canonical writes to shared dataset prefixes must go through the approved
   publisher identity, normally the GitHub Actions
   `shared-datasets-production` environment. Humans and general-purpose agents

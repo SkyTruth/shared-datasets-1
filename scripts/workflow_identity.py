@@ -40,6 +40,7 @@ WORKFLOW_NAMES = {
     'repo-functionality-alert.yml': ('Alerts / Repository functionality', 'Repo functionality alert'),
     'resolve-workflow-alert.yml': ('Alerts / Legacy workflow resolution', 'Resolve legacy workflow alert'),
     'scheduled-ingestion-deploy-iam-sync.yml': ('Infrastructure / Ingestion deploy IAM sync', 'Scheduled ingestion deploy IAM sync'),
+    'publication-input-retention.yml': ('Data / Publication input retention', 'Publication input retention'),
     'scratch-cleanup-audit.yml': ('Data / Scratch cleanup audit', 'Scratch cleanup audit'),
     'scratch-cleanup-iam-sync.yml': ('Infrastructure / Scratch cleanup IAM sync', 'Scratch cleanup IAM sync'),
     'sea-ice-daily-deploy.yml': ('Ingestion / Sea ice daily deploy', 'Sea ice daily deploy'),
