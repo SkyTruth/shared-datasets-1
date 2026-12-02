@@ -1712,11 +1712,14 @@ def validate_translation_bundle_manifest(manifest: Mapping[str, Any], locales: S
     if not prefix.endswith(".metadata.ndjson.gz"):
         raise ReleaseFeatureModelError("invalid canonical metadata artifact path")
     prefix = prefix.removesuffix(".metadata.ndjson.gz")
-    expected = {prefix + suffix for suffix in (".metadata-translations.csv", *(f".metadata.{locale}.ndjson.gz" for locale in locales))}
+    translation_suffixes = (".metadata-translations.csv.gz", ".metadata-translations.csv")
+    expected = {prefix + f".metadata.{locale}.ndjson.gz" for locale in locales}
     language_paths = [entry["path"] for entry in manifest["artifacts"]
-                      if entry["path"].endswith(".metadata-translations.csv")
+                      if entry["path"].endswith(translation_suffixes)
                       or re.search(r"\.metadata\.[a-z]{2,3}(?:_[a-z0-9]{2,8})*\.ndjson\.gz$", entry["path"])]
-    if len(language_paths) != len(expected) or set(language_paths) != expected:
+    if len(language_paths) != len(expected) + 1 or not any(
+        set(language_paths) == expected | {prefix + suffix} for suffix in translation_suffixes
+    ):
         raise ReleaseFeatureModelError("manifest must inventory exactly the maintained language artifacts")
 
 

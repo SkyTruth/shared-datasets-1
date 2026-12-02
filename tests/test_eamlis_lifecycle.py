@@ -2,6 +2,7 @@
 import csv
 import datetime as dt
 import io
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -140,18 +141,18 @@ def test_publish_then_rerun_fingerprints_reconciled_translation_source():
     client = Client()
     run_features(client, features([1]), "2026-04-02")
     bucket = client.bucket(quality.BUCKET)
-    csv_blob = bucket.blob(job.ASSET.latest_object(".metadata-translations.csv"))
+    csv_blob = bucket.blob(job.ASSET.latest_object(".metadata-translations.csv.gz"))
     stream = io.StringIO()
     writer = csv.DictWriter(stream, fieldnames=job.translation_reuse.COLUMNS)
     writer.writeheader()
     writer.writerow({"feature_id": "99", "field": "PA_NAME", "locale": "es",
         "source_value_hash": job.localization.source_value_hash("Shared mine name"),
         "value": "Nombre compartido", "review_state": "human_reviewed", "notes": "reviewed source"})
-    csv_blob.upload_from_string(stream.getvalue(), if_generation_match=csv_blob.generation)
+    csv_blob.upload_from_string(gzip.compress(stream.getvalue().encode(), mtime=0), if_generation_match=csv_blob.generation)
     published = run_features(client, features([1, 2]), "2026-05-02")
     assert published["status"] == "success"
-    csv_blob = bucket.blob(job.ASSET.latest_object(".metadata-translations.csv"))
-    assert {row["feature_id"] for row in csv.DictReader(io.StringIO(csv_blob.data.decode()))} == {"99", "1", "2"}
+    csv_blob = bucket.blob(job.ASSET.latest_object(".metadata-translations.csv.gz"))
+    assert {row["feature_id"] for row in csv.DictReader(io.StringIO(gzip.decompress(csv_blob.data).decode()))} == {"99", "1", "2"}
     manifest = json.loads(bucket.blob(job.ASSET.latest_object(".manifest.json")).data)
     assert manifest["source_inputs"][0]["source_fingerprint_hash"] == published["source_fingerprint_hash"]
     stored = json.loads(bucket.blob(job.ASSET.run_record_object(dt.date(2026, 5, 2))).data)
@@ -183,6 +184,8 @@ def legacy_candidate(client, tmp_path):
             translation_source=translation, output_dir=tmp_path, locales=job.TRANSLATION_LOCALES,
             translatable_fields=set(job.TRANSLATION_FIELDS), expected_asset_slug=quality.SLUG,
             expected_release="2026-05-02", protected_inputs=[output.schema])
+        legacy_source = tmp_path / "legacy.metadata-translations.csv"
+        legacy_source.write_bytes(gzip.decompress(translation.read_bytes()))
         # This is the previous image's seed/record shape: no lifecycle evidence or tools.
         quality.stage_candidate(gate, output=output, fingerprint=state.fingerprint, release="2026-05-02",
             source_inputs=[{"uri": state.layer_url, "where": state.where}, *translation_inputs], identity=output.identity_metadata,
@@ -190,7 +193,7 @@ def legacy_candidate(client, tmp_path):
             record={"source": state.layer_url, "source_version": state.fingerprint_hash,
                     "source_fingerprint_hash": state.fingerprint_hash}, source_input=extract.geojson,
             translations=job.localization.translations_payload(reports),
-            extra_files=[(".metadata-translations.csv", translation),
+            extra_files=[(".metadata-translations.csv", legacy_source),
                 *((f".metadata.{r.locale}.ndjson.gz", Path(r.output_sidecar)) for r in reports)])
     legacy = review.prepare_plan(client)
     assert quality.validate_candidate_plan(client, legacy)["geometry_count"] == 2

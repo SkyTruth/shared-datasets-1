@@ -1008,7 +1008,7 @@ def build_asset_outputs(
             for locale in translation_memory.locales
         }
         metadata_translations = (
-            localized_dir / f"{asset.slug}.metadata-translations.csv"
+            localized_dir / f"{asset.slug}.metadata-translations.csv.gz"
         )
         if not localization_report["requested_rows_complete"]:
             LOGGER.warning(
@@ -1137,7 +1137,7 @@ def publish_asset(
                 (f".metadata.{locale}.ndjson.gz", outputs.localized_metadata[locale])
                 for locale in translations.LOCALES
             ),
-            (".metadata-translations.csv", outputs.metadata_translations),
+            (".metadata-translations.csv.gz", outputs.metadata_translations),
         ),
     )
 

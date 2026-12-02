@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from google.api_core.exceptions import NotFound, PreconditionFailed
 
+from ingestion.common import translation_source as translation_csv
 
 SCHEMA_VERSION = 1
 RELEASE_INDEX_PREFIX = "_catalog/releases"
@@ -26,6 +27,7 @@ FORMAT_EXTENSIONS = {
     ".pmtiles": "pmtiles",
     ".geojson": "geojson",
     ".ndgeojson": "ndgeojson",
+    translation_csv.SUFFIX: translation_csv.FORMAT,
     ".csv": "csv",
     ".tif": "cog",
     ".tiff": "cog",
@@ -197,6 +199,8 @@ def blob_file_entry(
         if value.get(key) is not None:
             entry[key] = value[key]
     checksum_key = f"metadata_{locale}" if locale else format_name
+    if format_name == translation_csv.FORMAT and path.endswith(translation_csv.SUFFIX):
+        checksum_key = "csv"
     checksums = {
         normalize_sha256(source[key], label=path)
         for source, key in (

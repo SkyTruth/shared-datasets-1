@@ -14,13 +14,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
+from ingestion.common import translation_source as translation_csv
 from ingestion.common.release_feature_model import validate_identity_contract
 
 VERSION = 1
 FINALIZATION_VERSION = "finalize-promoted-release-v1"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-INPUT_NAME = re.compile(r"(?:0|[1-9][0-9]*)\.(?:fgb|pmtiles|geojson|ndgeojson|csv|tif|tiff|md|schema\.json|manifest\.json|metadata(?:\.[a-z]{2,3}(?:_[a-z0-9]{2,8})*)?\.ndjson\.gz|catalog\.json)")
+INPUT_NAME = re.compile(r"(?:0|[1-9][0-9]*)\.(?:fgb|pmtiles|geojson|ndgeojson|csv(?:\.gz)?|tif|tiff|md|schema\.json|manifest\.json|metadata(?:\.[a-z]{2,3}(?:_[a-z0-9]{2,8})*)?\.ndjson\.gz|catalog\.json)")
 RUN_RECORD_NAME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\.translation-notice)?\.json")
 GLOBAL_TARGETS = {"_catalog/shared-datasets-catalog.csv", "_catalog/web/catalog.json"}
 PHASES = ("checkpoint", "data", "commit", "asset_derived", "global_derived")
@@ -330,7 +331,7 @@ def validate_intent(value: Any) -> None:
             else:
                 require(operation["phase"] == "data", "data bytes must precede manifest commit")
         if value["mode"] == "metadata_update" and classification == "asset" and operation["phase"] == "data":
-            require(bool(re.search(r"\.metadata\.[a-z]{2,3}(?:_[a-z0-9]{2,8})*\.ndjson\.gz$", operation["destination"])) or operation["destination"].endswith(".metadata-translations.csv"), "metadata_update cannot change IDs or base data artifacts")
+            require(bool(re.search(r"\.metadata\.[a-z]{2,3}(?:_[a-z0-9]{2,8})*\.ndjson\.gz$", operation["destination"])) or operation["destination"].endswith(translation_csv.SUFFIXES), "metadata_update cannot change IDs or base data artifacts")
         source = operation["source"]
         require(isinstance(source, dict), "invalid source")
         kind = source.get("kind")

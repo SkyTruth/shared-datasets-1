@@ -16,6 +16,7 @@ from unittest import mock
 
 from google.api_core.exceptions import NotFound, PreconditionFailed
 
+from ingestion.common import translation_source as translation_csv
 from ingestion.wdpa_monthly import run as wdpa
 from ingestion.common.gcs import GcsPublisher
 
@@ -149,7 +150,7 @@ def fake_asset_outputs(
     pmtiles = tmp_path / f"{asset.slug}.pmtiles"
     metadata = tmp_path / f"{asset.slug}.metadata.ndjson.gz"
     localized = {locale: tmp_path / f"{asset.slug}.metadata.{locale}.ndjson.gz" for locale in wdpa.translations.LOCALES}
-    metadata_translations = tmp_path / f"{asset.slug}.metadata-translations.csv"
+    metadata_translations = tmp_path / f"{asset.slug}.metadata-translations.csv.gz"
     schema = tmp_path / f"{asset.slug}.schema.json"
     manifest = tmp_path / f"{asset.slug}.manifest.json"
     for path, data in (
@@ -157,10 +158,11 @@ def fake_asset_outputs(
         (pmtiles, b"pmtiles"),
         (metadata, b"metadata"),
         *((path, b"localized-metadata") for path in localized.values()),
-        (metadata_translations, b"feature_id,field,locale,source_value_hash,value,review_state,notes\n"),
         (schema, b'{"schema_version":2}\n'),
     ):
         path.write_bytes(data)
+    with translation_csv.write_csv(metadata_translations) as handle:
+        handle.write("feature_id,field,locale,source_value_hash,value,review_state,notes\n")
     schema_payload = {
         "schema_version": 2,
         "asset_slug": asset.slug,

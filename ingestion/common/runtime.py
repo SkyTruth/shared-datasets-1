@@ -16,6 +16,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+from ingestion.common import translation_source as translation_csv
 from ingestion.common.http import (
     STATUS_NOT_READY,
     STATUS_SUCCESS,
@@ -229,6 +230,8 @@ def sha256_file(path: Path) -> str:
 
 
 def content_type_for(path: Path) -> str | None:
+    if path.name.lower().endswith(".csv.gz"):
+        return translation_csv.CONTENT_TYPE
     if path.name.endswith(".ndjson.gz"):
         return "application/x-ndjson"
     suffix = path.suffix.lower()

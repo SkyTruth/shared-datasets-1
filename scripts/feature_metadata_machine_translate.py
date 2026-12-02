@@ -19,6 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from ingestion.common import translation_source as translation_csv
 from ingestion.common import release_feature_model
 from scripts import feature_metadata_localization, translation_local_io
 
@@ -420,7 +421,7 @@ def write_translation_source(
     expected: Sequence[translation_local_io.FileSnapshot] = (), protected: Sequence[Path] = (),
 ) -> None:
     with translation_local_io.candidate_output(path, expected=expected, protected=protected) as candidate:
-        with candidate.open("w", newline="", encoding="utf-8") as handle:
+        with translation_csv.write_csv(candidate) as handle:
             writer = csv.DictWriter(handle, fieldnames=list(TRANSLATION_COLUMNS), lineterminator="\n")
             writer.writeheader()
             for row in rows:

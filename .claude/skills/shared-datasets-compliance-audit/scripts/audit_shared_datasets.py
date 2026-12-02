@@ -36,13 +36,14 @@ from scripts.raster_asset import (
     validate_zarr_manifest_payload,
 )
 from ingestion.common import release_feature_model
+from ingestion.common import translation_source as translation_csv
 from scripts.operational_safety_check import FRESHNESS_DAYS as SCHEDULE_FRESHNESS_DAYS, fresh_activity
 from ingestion.common.publication import RUN_RECORD_NAME, protocol_path_kind
 
 APPROVED_CANONICAL_FORMATS = {"fgb", "pmtiles", "geojson", "ndgeojson", "csv", "cog", "zarr"}
 APPROVED_DATA_EXTENSIONS = {".fgb", ".pmtiles", ".geojson", ".ndgeojson", ".csv", ".tif", ".tiff"}
 FIELD_SAFE_LOCALE_RE = re.compile(r"^[a-z]{2,3}(?:_[a-z0-9]{2,8})*$")
-APPROVED_RELEASE_METADATA_SUFFIXES = (".schema.json", ".manifest.json")
+APPROVED_RELEASE_METADATA_SUFFIXES = (translation_csv.SUFFIX, ".schema.json", ".manifest.json")
 RELEASE_METADATA_SIDECAR_RE = re.compile(r"\.metadata(?:\.(?P<locale>[a-z0-9_]+))?\.ndjson\.gz$")
 CATALOG_REQUIRED_COLUMNS = (
     "asset_slug",

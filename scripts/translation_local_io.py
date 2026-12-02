@@ -77,7 +77,7 @@ def candidate_output(
     validate_paths(inputs=protected, outputs=[destination])
     destination_snapshot = FileSnapshot.capture(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix=f".{destination.name}.translation-", dir=destination.parent)
+    fd, name = tempfile.mkstemp(prefix=f".{destination.name}.translation-", suffix=destination.suffix, dir=destination.parent)
     os.close(fd)
     candidate = Path(name)
     try:

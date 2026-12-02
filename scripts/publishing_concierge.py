@@ -857,7 +857,7 @@ def commands_for_translation_artifacts(state: dict[str, Any]) -> list[str]:
     locale_flags = shell_option_flags("--locale", locales)
     field_flags = shell_option_flags("--field", fields)
     canonical_sidecar = f"{publish_dir}/{asset_slug}.metadata.ndjson.gz"
-    translation_source = f"{publish_dir}/{asset_slug}.metadata-translations.csv"
+    translation_source = f"{publish_dir}/{asset_slug}.metadata-translations.csv.gz"
     schema = f"{publish_dir}/{asset_slug}.schema.json"
     commands = ["Reuse the existing translation CSV; an empty header-only CSV is valid when no translations exist."]
     if step_record(state, "translation-decision").get("evidence", {}).get("decision") == "autogenerate":
@@ -921,7 +921,7 @@ def commands_for_preview_upload(state: dict[str, Any]) -> list[str]:
         (
             "Set object metadata at upload time; the evidence validator enforces it per role: "
             "pmtiles requires application/vnd.pmtiles, feature-metadata-sidecar and localized sidecars require "
-            "application/x-ndjson, metadata-translations requires text/csv, and schema/manifest/release-index/run-record "
+            "application/x-ndjson, metadata-translations requires application/gzip, and schema/manifest/release-index/run-record "
             f"require application/json; every one of those roles also requires cache_control {no_cache_control()!r}. "
             "Only the canonical artifact has no fixed metadata requirement."
         ),
@@ -1252,7 +1252,7 @@ def validate_build_artifacts(state: dict[str, Any], evidence: dict[str, Any]) ->
             "destination_uri": str(artifact.get("destination_uri", "")).strip(),
         }
         if fmt == "metadata_translations_csv_v1" or role == "metadata-translations":
-            expected_name = f"{plan['asset_slug']}.metadata-translations.csv"
+            expected_name = f"{plan['asset_slug']}.metadata-translations.csv.gz"
             if path.name != expected_name:
                 raise WorkflowError(f"evidence.artifacts[{index}].path must be named {expected_name!r}")
             seen_formats.add("metadata_translations_csv_v1")
@@ -1387,7 +1387,7 @@ def expected_preview_upload_uri(state: dict[str, Any], role: str) -> str:
     if role == "feature-metadata-sidecar":
         return f"{release_prefix}{asset_slug}.metadata.ndjson.gz"
     if role == "metadata-translations":
-        return f"{release_prefix}{asset_slug}.metadata-translations.csv"
+        return f"{release_prefix}{asset_slug}.metadata-translations.csv.gz"
     if role.startswith("localized-metadata-sidecar:"):
         locale = role.split(":", 1)[1]
         return f"{release_prefix}{asset_slug}.metadata.{locale}.ndjson.gz"
@@ -1415,8 +1415,8 @@ def validate_preview_upload_metadata(index: int, role: str, content_type: str, c
         if cache_control != no_cache_control():
             raise WorkflowError(f"{where}.cache_control must be {no_cache_control()!r}")
     if role == "metadata-translations":
-        if content_type != "text/csv":
-            raise WorkflowError(f"{where}.content_type must be text/csv")
+        if content_type != "application/gzip":
+            raise WorkflowError(f"{where}.content_type must be application/gzip")
         if cache_control != no_cache_control():
             raise WorkflowError(f"{where}.cache_control must be {no_cache_control()!r}")
     if role in {"schema", "manifest", "release-index", "run-record"}:
@@ -2125,7 +2125,7 @@ STEP_DEFINITIONS: tuple[StepDefinition, ...] = (
                     "uri": f"gs://{PREVIEW_BUCKET}/...",
                     "generation": "numeric string",
                     "role": "canonical|pmtiles|feature-metadata-sidecar|schema|manifest|release-index|run-record",
-                    "content_type": "required per role: pmtiles=application/vnd.pmtiles, sidecars=application/x-ndjson, metadata-translations=text/csv, schema/manifest/release-index/run-record=application/json; canonical has no fixed requirement",
+                    "content_type": "required per role: pmtiles=application/vnd.pmtiles, sidecars=application/x-ndjson, metadata-translations=application/gzip, schema/manifest/release-index/run-record=application/json; canonical has no fixed requirement",
                     "cache_control": "required 'no-cache, max-age=0, must-revalidate' for every role except canonical",
                 }
             ]

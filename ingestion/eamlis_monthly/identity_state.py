@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 
+from ingestion.common import translation_source as translation_csv
 from ingestion.eamlis_monthly import identity
 
 ROOT = "300-infrastructure-industrial/320-mining/eamlis-abandoned-mine-land-inventory"
@@ -197,7 +198,7 @@ def require_metadata_only(guard, plan):
     if len(items) == 1 and items[0]["destination_uri"] == f"gs://{BUCKET}/{ROOT}/README.md":
         return
     release = guard.before["release"]["date"]
-    suffixes = (".manifest.json", ".metadata-translations.csv", ".metadata.es.ndjson.gz")
+    suffixes = (".manifest.json", translation_csv.SUFFIX if any(item["destination_uri"].endswith(translation_csv.SUFFIX) for item in items) else translation_csv.LEGACY_SUFFIX, ".metadata.es.ndjson.gz")
     targets = {f"gs://{BUCKET}/{ROOT}/{folder}/{SLUG}{suffix}"
                for folder in (f"releases/{release}", "latest") for suffix in suffixes}
     identity.require(len(items) == len(targets) and {item["destination_uri"] for item in items} == targets,

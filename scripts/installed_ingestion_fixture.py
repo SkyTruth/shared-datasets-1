@@ -106,8 +106,9 @@ def hold_fixture(job, output, records, source, work, day, *, state=None):
             layer_url=state["layer_url"], where=state["where"], page_size=2000)
         refresh.output = output
         refresh.extract = job.SourceExtract(source, len(records), 0)
-        refresh.translation_source = work / "fixture.metadata-translations.csv"
-        refresh.translation_source.write_text("feature_id,field,locale,source_value_hash,value,review_state,notes\n")
+        refresh.translation_source = work / "fixture.metadata-translations.csv.gz"
+        with job.translation_csv.write_csv(refresh.translation_source) as handle:
+            handle.write("feature_id,field,locale,source_value_hash,value,review_state,notes\n")
         job.reconcile_translations(output.metadata, refresh.translation_source, day)
         refresh.source = job.fingerprint_source(job.SourceState(**state), refresh.extract,
             refresh.translation_source, identity_contract=job.keyed_identity.CONTRACT)

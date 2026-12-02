@@ -12,6 +12,7 @@ import pytest
 
 from ingestion.common.publication import PublicationError
 from ingestion.common import publication as p
+from ingestion.common import translation_source as translation_csv
 from ingestion.common.identity_reset import CONTRACT_ID
 from ingestion.wdpa_monthly import artifact_bundle as bundle, run as wdpa
 from ingestion.common import release_feature_model as model
@@ -102,7 +103,9 @@ def built(tmp_path, request, monkeypatch):
             elif role == "schema":
                 path.write_text(json.dumps({"fields": [{"name": "SITE_PID", "type": "String"}]}))
             elif role == "metadata_translations":
-                path.write_text("feature_id,field,locale,source_value_hash,value,review_state,notes\n1,NAME,es,hash,Parque,,\n")
+                path = directory / (asset.slug + translation_csv.SUFFIX)
+                with translation_csv.write_csv(path) as handle:
+                    handle.write("feature_id,field,locale,source_value_hash,value,review_state,notes\n1,NAME,es,hash,Parque,,\n")
             else:
                 path.write_bytes((asset.slug + ":" + role).encode())
             paths[role] = path
@@ -529,7 +532,10 @@ def test_equal_reviewed_content_skips_large_artifacts_and_updates_checkins(built
                 continue
             path = tmp_path / "comparison" / asset.slug / role
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(store.data[item["uri"].split("/", 3)[3]][1])
+            data = store.data[item["uri"].split("/", 3)[3]][1]
+            if role == "metadata_translations":
+                data = gzip.decompress(data)  # Baseline fingerprint predates gzip publication.
+            path.write_bytes(data)
             paths[role] = path
         fingerprint = retained_fingerprint(paths, staged["outputs"], staged["source_fields"], tmp_path)
         previous[asset.slug] = {"status": "success", "release_date": "2026-09-30", "source": "upstream",

@@ -854,7 +854,7 @@ def artifact_format_for_path(asset_slug: str, path: Path) -> str | None:
     for format_name, suffix in FORMAT_EXTENSIONS.items():
         if name == f"{asset_slug}{suffix}":
             return format_name
-    if name == f"{asset_slug}.metadata-translations.csv":
+    if name == f"{asset_slug}.metadata-translations.csv.gz":
         return "metadata-translations"
     match = re.fullmatch(re.escape(asset_slug) + r"\.metadata\.([a-z]{2,3}(?:_[a-z0-9]{2,8})*)\.ndjson\.gz", name)
     if match:
@@ -866,7 +866,7 @@ def artifact_extension(format_name: str) -> str | None:
     if format_name in FORMAT_EXTENSIONS:
         return FORMAT_EXTENSIONS[format_name]
     if format_name == "metadata-translations":
-        return ".metadata-translations.csv"
+        return ".metadata-translations.csv.gz"
     if re.fullmatch(r"metadata-[a-z]{2,3}(?:_[a-z0-9]{2,8})*", format_name):
         return f".metadata.{format_name.removeprefix('metadata-')}.ndjson.gz"
     return None

@@ -18,6 +18,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts import catalog_csv
+from ingestion.common import translation_source as translation_csv
 
 
 DEFAULT_BUCKET = "skytruth-shared-datasets-1"
@@ -261,6 +262,7 @@ def infer_format(path: str, canonical_format: str | None = None) -> str:
         (".geojson", "geojson"),
         (".pmtiles", "pmtiles"),
         (".fgb", "fgb"),
+        (translation_csv.SUFFIX, translation_csv.FORMAT),
         (".csv", "csv"),
         (".tiff", "cog"),
         (".tif", "cog"),

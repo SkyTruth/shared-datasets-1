@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 
 from ingestion.eamlis_monthly import identity as ids, identity_state as state
+from ingestion.common import translation_source as translation_csv
 from ingestion.common.source_quality import EAMLIS as quality
 
 URI = f"gs://{quality.BUCKET}/"
@@ -73,9 +74,9 @@ def validate_marker(marker):
         suffix = ".fgb" if item["format"] == "fgb" else ".metadata.ndjson.gz"
         ids.require(item["path"] == f"{URI}{quality.ROOT}/releases/{item['date']}/{quality.SLUG}{suffix}", "audited source must be a concrete EAMLIS release")
     ids.require(dates == sorted(set(dates)) and dates[-1] == release["date"], "audit must end at the current baseline without repeated dates")
-    for key, suffix in (("metadata_source", ".metadata.ndjson.gz"), ("translation_source", ".metadata-translations.csv")):
+    for key, suffixes in (("metadata_source", (".metadata.ndjson.gz",)), ("translation_source", translation_csv.SUFFIXES)):
         snapshot(marker[key])
-        ids.require(marker[key]["path"] == f"{URI}{quality.ROOT}/releases/{release['date']}/{quality.SLUG}{suffix}", "migration inputs require the concrete current release")
+        ids.require(marker[key]["path"] in {f"{URI}{quality.ROOT}/releases/{release['date']}/{quality.SLUG}{suffix}" for suffix in suffixes}, "migration inputs require the concrete current release")
     ids.require(any(same_snapshot(marker["metadata_source"], f)
                 for f in release["files"] if f["path"] == marker["metadata_source"]["path"]),
                 "canonical metadata must match the current release index")
@@ -137,10 +138,10 @@ def migration_inputs(client, baseline):
     ids.require(manifest["identity"]["strategy"] == "source_field" and manifest["identity"]["source_fields"] == ["OBJECTID"],
                 "cutover requires the deployed legacy OBJECTID baseline")
     result = {}
-    for key, suffix in (("metadata_source", ".metadata.ndjson.gz"), ("translation_source", ".metadata-translations.csv")):
-        matches = [f for f in files if f["path"].endswith(suffix)]
-        entries = [entry for entry in manifest["artifacts"] if entry["path"].endswith(suffix)]
-        ids.require(len(matches) == len(entries) == 1, "baseline lacks a unique concrete migration input: " + suffix)
+    for key, suffixes in (("metadata_source", (".metadata.ndjson.gz",)), ("translation_source", translation_csv.SUFFIXES)):
+        matches = [f for f in files if f["path"].endswith(suffixes)]
+        entries = [entry for entry in manifest["artifacts"] if entry["path"].endswith(suffixes)]
+        ids.require(len(matches) == len(entries) == 1, "baseline lacks a unique concrete migration input: " + key)
         entry, indexed = entries[0], matches[0]
         ids.require(all(str(entry[k]) == str(indexed[k]) for k in ("path", "generation", "size")), "migration input differs from baseline index")
         result[key] = {k: entry[k] for k in ("path", "generation", "size", "sha256")}

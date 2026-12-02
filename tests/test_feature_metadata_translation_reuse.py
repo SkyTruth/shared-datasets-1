@@ -48,7 +48,7 @@ def rebuild(root, memory, records):
         {"name": "untouched", "type": "String", "nullable": False, "projectable": True}]}))
     report = memory.rebuild(canonical_sidecar=canonical, schema=schema, asset_slug="example-asset", release="2026-10-01", output_dir=root / "output")
     output = list(model.read_metadata_sidecar(root / "output/example-asset.metadata.fr.ndjson.gz"))
-    translations = loc.read_translation_source(root / "output/example-asset.metadata-translations.csv", translatable_fields={"name"})
+    translations = loc.read_translation_source(root / "output/example-asset.metadata-translations.csv.gz", translatable_fields={"name"})
     return report, output, translations
 
 
@@ -159,7 +159,7 @@ class TranslationReuseTests(unittest.TestCase):
             self.assertEqual(rows[1].review_state, "translation_failed")
             generic, = loc.materialize_locale_sidecars(
                 canonical_sidecar=root / "new.metadata.ndjson.gz",
-                translation_source=root / "output/example-asset.metadata-translations.csv",
+                translation_source=root / "output/example-asset.metadata-translations.csv.gz",
                 output_dir=root / "generic", locales=["fr"], translatable_fields={"name"},
             )
             self.assertEqual(generic.coverage(), coverage)
@@ -174,9 +174,9 @@ class TranslationReuseTests(unittest.TestCase):
                     _, output, _ = rebuild(root, memory, [record("9", "park-a", "Alpha", "2026-10-01")])
                 finally:
                     memory.close()
-                csv_path = root / "output/example-asset.metadata-translations.csv"
+                csv_path = root / "output/example-asset.metadata-translations.csv.gz"
                 locale_path = root / "output/example-asset.metadata.fr.ndjson.gz"
-                with csv_path.open() as handle:
+                with reuse.translation_csv.open_csv(csv_path) as handle:
                     rows = list(csv.DictReader(handle))
                 if problem == "feature_id":
                     rows[0]["feature_id"] = "10"
@@ -189,7 +189,7 @@ class TranslationReuseTests(unittest.TestCase):
                     model.write_metadata_sidecar(output, locale_path)
                 else:
                     rows[0]["review_state"] = "translation_failed"
-                with csv_path.open("w", newline="") as handle:
+                with reuse.translation_csv.write_csv(csv_path) as handle:
                     writer = csv.DictWriter(handle, fieldnames=reuse.COLUMNS)
                     writer.writeheader()
                     writer.writerows(rows)

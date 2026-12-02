@@ -30,6 +30,7 @@ from rich import print
 from rich.console import Console
 from rich.table import Table
 
+from ingestion.common import translation_source as translation_csv
 from ingestion.common.identity_reset import require_unmanaged_target
 from ingestion.common.publication import RUN_RECORD_NAME, is_protocol_namespace, protocol_path_kind
 
@@ -42,7 +43,7 @@ DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 RESERVED_TOP_LEVEL = {"_catalog", "_templates", "_scratch", "_deprecated", "000-system"}
 ROOT_ALLOWED_DOCS = {"README.md"}
 APPROVED_DATA_EXTENSIONS = {".fgb", ".pmtiles", ".geojson", ".ndgeojson", ".csv", ".tif", ".tiff"}
-APPROVED_RELEASE_METADATA_SUFFIXES = (".metadata.ndjson.gz", ".schema.json", ".manifest.json")
+APPROVED_RELEASE_METADATA_SUFFIXES = (translation_csv.SUFFIX, ".metadata.ndjson.gz", ".schema.json", ".manifest.json")
 LOCALIZED_RELEASE_METADATA_RE = re.compile(r"\.metadata\.[a-z]{2,3}(?:_[a-z0-9]{2,8})*\.ndjson\.gz$")
 PREVIEW_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 SOURCE_ARCHIVE_EXTENSIONS = APPROVED_DATA_EXTENSIONS | {".nc", ".grib", ".grib2", ".hdf", ".h5", ".hdf5"}
@@ -111,6 +112,8 @@ def ensure_expanded_local_path(path: Path, *, label: str) -> None:
 def content_type_for(path: Path, explicit: Optional[str]) -> Optional[str]:
     if explicit:
         return explicit
+    if path.name.lower().endswith(".csv.gz"):
+        return translation_csv.CONTENT_TYPE
     if path.name.endswith(".ndjson.gz"):
         return "application/x-ndjson"
     suffix = path.suffix.lower()

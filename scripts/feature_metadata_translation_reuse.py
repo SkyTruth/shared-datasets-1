@@ -24,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from ingestion.common import translation_source as translation_csv
 from ingestion.common import release_feature_model as model
 from scripts import feature_metadata_localization as localization, translation_local_io as local_io
 
@@ -85,7 +86,7 @@ def reconcile_translation_source(
             return localization.TranslationRow(*db.execute("SELECT * FROM rows WHERE row_number=?", match).fetchone()), "reused_rows"
 
         with local_io.candidate_output(translation_source, protected=[canonical_sidecar], expected=snapshots) as candidate:
-            with translation_source.open(encoding="utf-8", newline="") as source, candidate.open("w", encoding="utf-8", newline="") as target:
+            with translation_csv.open_csv(translation_source) as source, translation_csv.write_csv(candidate) as target:
                 reader = csv.DictReader(source)
                 writer = csv.DictWriter(target, fieldnames=reader.fieldnames, lineterminator="\n")
                 writer.writeheader()
@@ -384,11 +385,11 @@ class TranslationMemory:
         pending_db.execute("CREATE TABLE pending (slot INTEGER, hash TEXT, source TEXT, reason TEXT, affected INTEGER, PRIMARY KEY(slot,hash,reason)) WITHOUT ROWID")
         counts = {locale: Counter() for locale in self.locales}
         coverage = {locale: localization.LocalizationReport(locale, str(canonical_sidecar), "", "", sorted(self.fields)) for locale in self.locales}
-        translations_path = output_dir / f"{asset_slug}.metadata-translations.csv"
+        translations_path = output_dir / f"{asset_slug}.metadata-translations.csv.gz"
         locale_paths = {locale: output_dir / f"{asset_slug}.metadata.{locale}.ndjson.gz" for locale in self.locales}
         try:
             with ExitStack() as stack:
-                csv_handle = stack.enter_context(translations_path.open("x", encoding="utf-8", newline=""))
+                csv_handle = stack.enter_context(translation_csv.write_csv(translations_path, mode="x"))
                 writer = csv.DictWriter(csv_handle, fieldnames=COLUMNS, lineterminator="\n")
                 writer.writeheader()
                 handles, debt_writers = {}, {}
@@ -483,7 +484,7 @@ class TranslationMemory:
 def validate_rebuilt_sidecars(canonical: Path, localized: dict[str, Path], fields: Sequence[str], slug: str, release: str, count: int, translation_source: Path) -> None:
     """Stream the complete CSV/sidecar join in the rebuild's declared row order."""
     with ExitStack() as stack:
-        reader = csv.DictReader(stack.enter_context(translation_source.open(encoding="utf-8", newline="")))
+        reader = csv.DictReader(stack.enter_context(translation_csv.open_csv(translation_source)))
         require(reader.fieldnames == list(COLUMNS), "rebuilt translation CSV header differs")
         streams = {locale: model.read_metadata_sidecar(path) for locale, path in localized.items()}
         canonical_rows = model.read_metadata_sidecar(canonical)

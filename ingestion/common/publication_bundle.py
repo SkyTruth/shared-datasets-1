@@ -12,6 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Mapping
 
+from ingestion.common import translation_source as translation_csv
 from ingestion.common import feature_metadata, publication as p, release_index
 from ingestion.common import release_feature_model as model
 from ingestion.common.runtime import content_type_for
@@ -51,7 +52,11 @@ def derive(parameters: dict[str, Any], results: Mapping[str, p.ObjectVersion]) -
         payload = dict(parameters["payload"])
         for field, prefix in (("release_paths", "release-"), ("latest_paths", "latest-")):
             paths = {entry["path"]: entry for entry in payload[field]}
-            paths.update({results[key].path: blob_info(results[key]) for key in parameters["artifact_operations"] if key.startswith(prefix)})
+            updates = {results[key].path: blob_info(results[key]) for key in parameters["artifact_operations"] if key.startswith(prefix)}
+            for path in updates:
+                if path.endswith(translation_csv.SUFFIX):
+                    paths.pop(path.removesuffix(".gz"), None)
+            paths.update(updates)
             payload[field] = list(paths.values())
         payload["sha256"] = {**payload["sha256"], "manifest": results["release-manifest"].sha256,
                              **{role: results[key].sha256 for role, key in parameters["hash_roles"].items()}}
@@ -109,7 +114,7 @@ def prepare_bundle(*, context, store, asset, run_date, outputs, object_metadata,
             p.require(sha == outputs.sha256[role], "generated artifact changed since validation")
         local_sources[role] = path
         source = {"kind": "local", "key": role, "sha256": sha, "size": path.stat().st_size}
-        checkpoint_suffix = suffix if suffix != ".metadata-translations.csv" else ".csv"
+        checkpoint_suffix = suffix.removeprefix(".metadata-translations") if suffix in translation_csv.SUFFIXES else suffix
         operations.append(operation(f"input-{role}", "checkpoint", f"gs://{context.bucket}/{asset.root}/publications/inputs/{context.proposal_key}/{index}{checkpoint_suffix}", source, 0, asset.slug))
     if asset_readme is not None:
         data = asset_readme.read_bytes()
