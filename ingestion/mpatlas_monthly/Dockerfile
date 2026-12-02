@@ -21,7 +21,7 @@ RUN --mount=type=cache,id=mpatlas-go-modules,target=/go/pkg/mod,sharing=locked \
     echo "pmtiles binary not found" >&2; \
     exit 1
 
-FROM python:3.12.16-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df
+FROM python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 
 COPY --from=ghcr.io/astral-sh/uv:0.11.8 /uv /usr/local/bin/uv
 
