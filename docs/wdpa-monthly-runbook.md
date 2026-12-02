@@ -101,6 +101,7 @@ executor, generations, claims, reservations and checkpoints before retrying.
 Resume interrupted publication through its original owner. If that executor or
 evidence is unavailable, obtain reviewed recovery. Never delete state, rewind
 counters, change the date to bypass ownership or overwrite partial releases.
+Superseded publication checkpoints follow the [publication input retention contract](../.claude/skills/gcp-shared-datasets/references/publication-input-retention.md).
 
 The [completed November activation evidence](history/wdpa-november-activation-2026-11-03.md)
 retains the failed-worker chain, accepted curation, successful publication,

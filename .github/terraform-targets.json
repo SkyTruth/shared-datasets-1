@@ -206,6 +206,9 @@
         "google_storage_bucket_iam_member.monitoring_slack_recovery", "google_storage_bucket_iam_member.monitoring_slack_reconciler", "google_storage_bucket_iam_member.github_readonly_object_viewer", "google_storage_bucket_iam_member.github_readonly_object_viewer_scoped", "google_storage_bucket_iam_member.github_readonly_canonical_object_viewer", "google_storage_bucket_iam_member.github_readonly_pending_publish_viewer",
         "google_service_account.github_job[\"cleanup\"]", "google_project_iam_custom_role.github_job[\"cleanup\"]",
         "google_project_iam_member.github_job[\"cleanup\"]", "google_project_iam_member.github_cleanup_scratch", "google_service_account_iam_member.github_job_wif[\"cleanup\"]",
+        "google_service_account.github_job[\"retention\"]", "google_project_iam_custom_role.github_job[\"retention\"]",
+        "google_project_iam_member.github_job[\"retention\"]", "google_service_account_iam_member.github_job_wif[\"retention\"]",
+        "google_project_iam_custom_role.github_retention_delete", "google_project_iam_member.github_retention_delete",
         "google_service_account.github_job[\"recovery\"]"
       ],
       "block_deletes": true,
@@ -410,6 +413,7 @@
     "prod-terraform-state-reconcile.yml": {"events": ["schedule", "workflow_run"]},
     "terraform-state-read-iam-sync.yml": {"events": ["schedule", "workflow_run"]},
     "publish-dataset.yml": {"events": ["schedule", "workflow_run"], "publication_jobs": ["Apply approved PR mutation plans", "Install reviewed feature-ID reset", "Detect reviewed PR mutation plans"]},
+    "publication-input-retention.yml": {"events": ["schedule", "workflow_run"]},
     "scratch-cleanup-audit.yml": {"events": ["schedule", "workflow_run"]},
     "bucket-hygiene-audit.yml": {"events": ["schedule", "workflow_run"]},
     "ci.yml": {"events": ["push"]},

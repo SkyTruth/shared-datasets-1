@@ -11,7 +11,8 @@ from test_operational_safety_check import NOW, OperationalAPI, stamp
 def audit_api():
     api = OperationalAPI()
     api.definitions['scratch-cleanup-audit.yml'] = {'id': 18, 'path': '.github/workflows/scratch-cleanup-audit.yml'}
-    for identifier, filename in enumerate(('bucket-hygiene-audit.yml', 'scratch-cleanup-audit.yml'), 101):
+    api.definitions['publication-input-retention.yml'] = {'id': 19, 'path': '.github/workflows/publication-input-retention.yml'}
+    for identifier, filename in enumerate(('bucket-hygiene-audit.yml', 'scratch-cleanup-audit.yml', 'publication-input-retention.yml'), 101):
         api.add_source(api.source(identifier, filename, conclusion='success'))
     return api
 
@@ -27,14 +28,14 @@ def test_audits_use_last_successful_completion_with_two_day_grace(hours, stale):
 
 def test_audit_discovery_reads_all_conclusions_and_verifies_the_recent_success():
     api = audit_api()
-    api.add_source(api.source(103, 'scratch-cleanup-audit.yml', conclusion='failure'))
+    api.add_source(api.source(104, 'scratch-cleanup-audit.yml', conclusion='failure'))
     api.sources.reverse()  # GitHub lists the newer failed run first.
     assert safety.audit_freshness(api, now=NOW) == []
     queries = [parse_qs(urlsplit(path).query) for method, path in api.calls if method == 'pages']
     expected_query = {'branch': ['main'], 'per_page': ['100'], 'created': ['>=' + stamp(NOW - timedelta(days=10))]}
-    assert queries == [expected_query, expected_query]
+    assert queries == [expected_query, expected_query, expected_query]
     assert ('get', f'{safety.API_ROOT}/actions/runs/102') in api.calls
-    assert ('get', f'{safety.API_ROOT}/actions/runs/103') not in api.calls
+    assert ('get', f'{safety.API_ROOT}/actions/runs/104') not in api.calls
 
 
 @pytest.mark.parametrize('conclusion', ['failure', 'cancelled', 'skipped', None])
@@ -43,7 +44,7 @@ def test_newer_unsuccessful_or_missing_audit_cannot_hide_a_missed_success(conclu
     api.sources[0]['conclusion'] = conclusion
     assert safety.audit_freshness(api, now=NOW) == ['bucket-hygiene-audit.yml: no successful main completion within 9 days']
     api.sources = []
-    assert len(safety.audit_freshness(api, now=NOW)) == 2
+    assert len(safety.audit_freshness(api, now=NOW)) == 3
 
 
 @pytest.mark.parametrize('defect', ['repository', 'revision', 'definition', 'read'])

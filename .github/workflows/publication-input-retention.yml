@@ -1,0 +1,109 @@
+name: Data / Publication input retention
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Inventory only, with no deletions."
+        required: true
+        type: boolean
+        default: true
+  schedule:
+    - cron: "45 15 * * 1"
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  GOOGLE_CLOUD_PROJECT: shared-datasets-1
+  SHARED_DATASETS_BUCKET: skytruth-shared-datasets-1
+  UV_CACHE_DIR: .uv-cache
+  UV_VERSION: "0.11.8"
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  retention:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: shared-datasets-production
+    concurrency:
+      group: publication-input-retention
+      cancel-in-progress: false
+
+    steps:
+      - name: Validate main ref
+        run: |
+          set -euo pipefail
+
+          if [[ "${GITHUB_REF}" != "refs/heads/main" ]]; then
+            echo "Data / Publication input retention may only run with retention identity from main." >&2
+            exit 1
+          fi
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Validate retention auth configuration
+        env:
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${GCP_WORKLOAD_IDENTITY_PROVIDER}" ]]; then
+            echo "Missing repository variable: GCP_WORKLOAD_IDENTITY_PROVIDER" >&2
+            exit 1
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync --frozen
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: shared-datasets-retention@shared-datasets-1.iam.gserviceaccount.com
+
+      - name: Audit superseded publication inputs
+        env:
+          DRY_RUN_INPUT: ${{ inputs.dry_run || 'false' }}
+        run: |
+          set -euo pipefail
+
+          args=(
+            --bucket "${SHARED_DATASETS_BUCKET}"
+            --summary-path "${GITHUB_STEP_SUMMARY}"
+          )
+
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${DRY_RUN_INPUT}" == "true" ]]; then
+            args+=(--dry-run)
+          else
+            args+=(--apply)
+          fi
+
+          result=0
+          uv run python scripts/publication_input_retention.py run "${args[@]}" || result=$?
+          if [[ -f "${GITHUB_STEP_SUMMARY}.json" ]]; then
+            mv "${GITHUB_STEP_SUMMARY}.json" "${RUNNER_TEMP}/publication-input-retention.json"
+          fi
+          exit "$result"
+
+      - name: Retain inventory
+        if: ${{ always() && !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: publication-input-retention
+          path: ${{ runner.temp }}/publication-input-retention.json

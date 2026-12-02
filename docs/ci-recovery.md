@@ -100,6 +100,7 @@ Preserve source inputs, executor contract, claims, reservations and checkpoints.
 Never delete ownership, rewind IDs, change the release date to bypass a claim,
 or overwrite partial releases. Follow the owning ingestion README and
 [feature-ID recovery](feature-id-reset-installation.md).
+Superseded publication checkpoints follow the [publication input retention contract](../.claude/skills/gcp-shared-datasets/references/publication-input-retention.md).
 
 Image delivery TARs are retained for two days and only for targets selected to deploy on a main push. Same-run delivery and recovery still require the exact tested target/attempt receipt and TAR. If those bytes have expired or the target was held/nondeploying, recovery must obtain a fresh eligible main CI build through the reviewed recovery path; loaders never rebuild or substitute an image. Diagnostic and gate evidence remains available for 14 days.
 
