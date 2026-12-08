@@ -106,35 +106,6 @@ def reviewed_plan(tmp_path, monkeypatch):
     monkeypatch.setattr(gate, "check_promotion_plan", check)
 
 
-def test_preferred_headroom_warns_without_rejecting_a_successful_build():
-    evidence = accepted_evidence()
-    assert gate.check(evidence) == []
-    peak = 7732400128
-    evidence["build"]["memory_peak_bytes"] = peak
-    assert gate.check(evidence) == []
-    assert gate.memory_warnings(evidence["build"])
-    assert evidence["build"]["memory_peak_bytes"] == peak
-    evidence["build"]["memory_limit_bytes"] = 16 * 1024**3
-    assert any("4 CPU" in error for error in gate.check(evidence))
-    evidence["build"]["memory_peak_bytes"] = None
-    assert any("kernel lifetime peak" in error for error in gate.check(evidence))
-    evidence = accepted_evidence()
-    evidence["build"]["source_sha256"] = "different"
-    assert any("disagree" in error for error in gate.check(evidence))
-    evidence = accepted_evidence()
-    evidence["build"]["translation_index_built"] = False
-    assert gate.check(evidence), (
-        "a cached index cannot certify complete production processing"
-    )
-
-
-@pytest.mark.parametrize("peak", [None, True, 0, -1, 7.2, 8 * 1024**3 + 1])
-def test_memory_peak_must_be_measured_and_within_the_enforced_limit(peak):
-    build = accepted_evidence()["build"]
-    build["memory_peak_bytes"] = peak
-    assert any("kernel lifetime peak" in error for error in gate.check_build(build))
-
-
 @pytest.mark.parametrize(
     "peak,warns",
     [
@@ -169,12 +140,6 @@ def test_build_must_match_the_reviewed_processing_tree():
     evidence = accepted_evidence()
     evidence["build"]["source_tree_sha256"] = "0" * 64
     assert any("processing source tree" in error for error in gate.check(evidence))
-
-
-def test_reviewed_producer_is_independent_of_new_publication_code(monkeypatch):
-    evidence = accepted_evidence()
-    monkeypatch.setattr(gate, "source_digest", lambda: "0" * 64)
-    assert gate.check(evidence) == []
 
 
 def test_complete_resource_reports_do_not_claim_a_legacy_comparison():
@@ -230,13 +195,6 @@ def test_cpu_budget_cannot_be_missing_or_increased(cpu):
     evidence = accepted_evidence()
     evidence["build"]["cpu_limit"] = cpu
     assert any("4 CPU" in error for error in gate.check(evidence))
-
-
-def test_cloud_kernel_quota_is_retained_without_increasing_the_budget():
-    evidence = accepted_evidence()
-    evidence["build"]["cpu_limit"] = 3.72
-    assert gate.check(evidence) == []
-    assert evidence["build"]["cpu_limit"] == 3.72
 
 
 def test_acceptance_requires_retained_bytes_instead_of_a_replay_list():

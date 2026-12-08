@@ -1,7 +1,6 @@
 """Current checkpoint writers must survive a plain revert to pinned old main."""
 from contextlib import contextmanager
 import copy
-from datetime import datetime, timezone
 import hashlib
 import importlib
 import io
@@ -156,52 +155,6 @@ def write_checkpoint(tmp_path, monkeypatch, sync_name, item, resolved):
 
 # The plain-revert window closed on 2026-11-11: these scopes now write
 # checkpoints that the pinned pre-rollout reader cannot read.
-NEW_ONLY_TARGETS = {'PR plan identity IAM bootstrap', 'PR plan identity provisioning'}
-
-
-# Exercise every Terraform scope old main knows, including changed existing
-# scopes and manual ones.
-@pytest.mark.parametrize('sync_name,item', [(name, item) for name, item in registry().items()
-                                          if name not in NEW_ONLY_TARGETS])
-@pytest.mark.parametrize('resolved', [False, True], ids=['retained-open', 'retained-resolved'])
-def test_old_main_reconciles_current_checkpoints(old_snapshot, tmp_path, monkeypatch, sync_name, item, resolved):
-    api, record, state, checkpoint = write_checkpoint(tmp_path, monkeypatch, sync_name, item, resolved)
-    with old_readers(old_snapshot) as old:
-        transport = Mock(wraps=subprocess)
-        transport.check_output.side_effect = lambda command, **kw: (
-            'gh version ' + old.slack_incidents.verifier.VERSION + ' (fixture)\n'
-            if command == ['gh', '--version'] else subprocess.check_output(command, **kw))
-        old.slack_incidents.subprocess = transport
-        old.deployment_emission.verified_output = api.attestation
-        ledger = old.slack_incidents.Ledger(api, api.runs[14], tmp_path)
-        loaded = ledger.load()[state['scope']]
-        assert bool(loaded['incident']['resolution']) == resolved
-        pending = old.slack_incidents.prepare(ledger, IDENTITY, [], ancestor=lambda *_: True)
-        api.capture(tmp_path)
-        # A renderer revert needs to acknowledge its one idempotent update to
-        # the existing parent before the safety dry-run can report settled.
-        slack = Mock()
-        slack.identity.return_value = IDENTITY
-        old.slack_incidents.deliver(ledger, pending, slack)
-        slack.post.assert_not_called()
-        assert slack.update.call_count == 1
-        assert slack.update.call_args.args[0] == state['incident']['posts']['parent']['ts']
-        api.capture(tmp_path)
-        payload = old.deployment_revision.verify_record(api, REPO, record)
-        assert payload['targets'] == item['resources']
-        if item['resources']:
-            monkeypatch.setenv('GITHUB_REF', 'refs/heads/main')
-            monkeypatch.setenv('GITHUB_WORKFLOW_REF', REPO + '/.github/workflows/deployment-recovery.yml@refs/heads/main')
-            _, recovery = old.deployment_revision.recovery_record(SimpleNamespace(deployment_id=record['id']), api)
-            assert recovery['targets'] == item['resources']
-        if resolved:
-            old.slack_incidents.verify_saved_success(api, loaded['incident']['resolution'])
-        # The real old periodic safety dry-run reads the same retained ledger.
-        settled = old.operational_safety_check.dry_reconciliation(
-            api, api.runs[14], IDENTITY, [], datetime(2026, 11, 10, tzinfo=timezone.utc),
-            datetime(2026, 11, 11, tzinfo=timezone.utc), tmp_path, None)
-        assert settled is True
-        assert old.slack_incidents.Ledger(api, api.runs[14], tmp_path).verify(checkpoint)
 
 
 @pytest.mark.parametrize('defect', ['environment', 'resources', 'signer', 'receipt-digest'])
@@ -227,17 +180,6 @@ def test_old_readers_still_reject_incompatible_signed_evidence(old_snapshot, tmp
             old.deployment_revision.verify_record(api, REPO, record)
         with pytest.raises(old.deployment_revision.DeploymentError):
             old.slack_incidents.verify_saved_success(api, state['incident']['resolution'])
-
-
-def test_only_released_new_scopes_are_unknown_to_old_main_and_legacy_identity_name_is_removed(old_snapshot):
-    with old_readers(old_snapshot) as old:
-        old_names = set(old.deployment_revision.TERRAFORM_SYNCS)
-    targets = registry()
-    assert 'GitHub workflow identity sync' not in targets
-    assert set(targets) - old_names == NEW_ONLY_TARGETS
-    assert not any(targets[name].get('deployment_hold') for name in NEW_ONLY_TARGETS)
-    for name in NEW_ONLY_TARGETS:
-        assert 'terraform-' + hashlib.sha256(name.encode()).hexdigest()[:16] not in deployments.TERRAFORM_DEPLOYMENT_HOLDS
 
 
 def test_identity_fold_preserves_original_scopes_and_readiness_guards():

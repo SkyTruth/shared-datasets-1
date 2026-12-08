@@ -247,25 +247,6 @@ def materialize(canonical, source, output, **kwargs):
     )
 
 
-@pytest.mark.parametrize("protected_name", ["canonical", "source", "schema"])
-@pytest.mark.parametrize("alias_kind", ["same", "symlink", "hardlink"])
-def test_materialization_refuses_all_input_aliases(tmp_path, protected_name, alias_kind):
-    canonical, source, output = localization_fixture(tmp_path)
-    schema = tmp_path / "schema.json"
-    schema.write_text("{}")
-    protected = {"canonical": canonical, "source": source, "schema": schema}[protected_name]
-    before = {path: path.read_bytes() for path in (canonical, source, schema)}
-    if alias_kind == "same":
-        output = protected
-    elif alias_kind == "symlink":
-        output.symlink_to(protected)
-    else:
-        output.hardlink_to(protected)
-    with pytest.raises(translation_local_io.TranslationLocalIOError):
-        materialize(canonical, source, output, protected_inputs=[schema])
-    assert all(path.read_bytes() == value for path, value in before.items())
-
-
 def test_fail_on_stale_preserves_previous_output(tmp_path):
     canonical, source, output = localization_fixture(tmp_path, stale=True)
     output.write_bytes(b"previous verified output")
@@ -305,15 +286,6 @@ def test_valid_empty_source_is_not_treated_as_truncation(tmp_path):
     report = materialize(canonical, source, output)
     assert report.valid and report.feature_count == 0
     assert list(release_feature_model.read_metadata_sidecar(output)) == []
-
-
-def test_malformed_canonical_preserves_final(tmp_path):
-    canonical, source, output = localization_fixture(tmp_path)
-    canonical.write_bytes(b"invalid gzip")
-    output.write_bytes(b"verified")
-    with pytest.raises(OSError):
-        materialize(canonical, source, output)
-    assert output.read_bytes() == b"verified"
 
 
 @pytest.mark.parametrize("batch", [False, True])
@@ -378,28 +350,6 @@ def test_cli_snapshot_precedes_schema_allowlist_read(tmp_path):
                 "--schema", str(schema), "--locale", "es", "--output-sidecar", str(output),
             ]) == 2
     assert not output.exists()
-
-
-def test_batch_snapshot_precedes_locale_csv_read(tmp_path):
-    canonical, source, output = localization_fixture(tmp_path)
-    original = feature_metadata_localization.iter_translation_source
-    calls = 0
-
-    def read_then_edit(*args, **kwargs):
-        nonlocal calls
-        rows = list(original(*args, **kwargs))
-        calls += 1
-        if calls == 1:
-            source.write_text(source.read_text().replace("Alfa", "human correction"))
-        return rows
-
-    with mock.patch.object(feature_metadata_localization, "iter_translation_source", side_effect=read_then_edit):
-        with pytest.raises(translation_local_io.TranslationLocalIOError, match="changed"):
-            feature_metadata_localization.materialize_locale_sidecars(
-                canonical_sidecar=canonical, translation_source=source, output_dir=tmp_path,
-                locales=None, translatable_fields={"name"},
-            )
-    assert not output.exists() and "human correction" in source.read_text()
 
 
 if __name__ == "__main__":

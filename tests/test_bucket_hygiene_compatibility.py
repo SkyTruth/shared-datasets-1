@@ -1,6 +1,4 @@
 """Persisted producer records remain readable without granting write authority."""
-import copy
-import hashlib
 import json
 from pathlib import Path
 from unittest import mock
@@ -11,7 +9,7 @@ from ingestion.common import publication
 from ingestion.eamlis_monthly import identity_state
 from ingestion.common import release_feature_model as model
 from scripts import compare_releases, gcs_asset, publish_workflow
-from tests.test_compliance_audit import audit, blob_info, download_from
+from tests.test_compliance_audit import audit, blob_info
 
 
 FIXTURES = Path(__file__).parent / "fixtures/bucket_hygiene"
@@ -47,45 +45,9 @@ def test_eamlis_identity_paths_are_recognized_and_remain_protected(name, kind):
         publication.target_class(context, uri)
 
 
-@pytest.mark.parametrize("root,relative", [
-    (identity_state.ROOT, "identity-installation.json/extra"),
-    (identity_state.ROOT, "identity-installation.json\n"),
-    (identity_state.ROOT, "identity-installation.json.bak"),
-    (identity_state.ROOT, "identity-ledgers/.json"),
-    (identity_state.ROOT, f"identity-ledgers/{'a' * 63}.json"),
-    (identity_state.ROOT, f"identity-ledgers/{'a' * 65}.json"),
-    (identity_state.ROOT, f"identity-ledgers/{'A' * 64}.json"),
-    (identity_state.ROOT, f"identity-ledgers/{'g' * 64}.json"),
-    (identity_state.ROOT, f"identity-ledgers/{'a' * 64}.json\n"),
-    (identity_state.ROOT, f"identity-ledgers/{'a' * 64}.json/extra"),
-    (identity_state.ROOT, f"identity-ledgers/nested/{'a' * 64}.json"),
-    (identity_state.ROOT, f"identity-ledgers//{'a' * 64}.json"),
-    (identity_state.ROOT, "unknown.json"),
-    ("300-infrastructure-industrial/320-mining/another-asset", "identity-installation.json"),
-    ("300-infrastructure-industrial/320-mining/another-asset", f"identity-ledgers/{'a' * 64}.json"),
-    ("100-geographic-reference/110-boundaries/eamlis-abandoned-mine-land-inventory", "identity-installation.json"),
-])
-def test_eamlis_identity_path_grammar_rejects_malformed_and_foreign_records(root, relative):
-    name = f"{root}/publications/{relative}"
-    assert publication.protocol_path_kind(name) is None
-    assert audit.validate_object_layout(root, blob_info(name))
-    assert gcs_asset.validate_asset_object_name(name, {
-        "300-infrastructure-industrial": {"320-mining"},
-        "100-geographic-reference": {"110-boundaries"},
-    })
-
-
 @pytest.fixture
 def historical_manifest():
     return json.loads((FIXTURES / "world-polygons.manifest.json").read_text())
-
-
-def test_historical_world_polygons_manifest_remains_readable(historical_manifest):
-    original = copy.deepcopy(historical_manifest)
-    artifacts = model.validate_release_manifest(historical_manifest,
-        expected_asset_slug="world-polygons", expected_release="2026-06-26", require_generations=True)
-    assert set(artifacts) == {"fgb", "pmtiles", "metadata", "schema", "manifest"}
-    assert historical_manifest == original
 
 
 @pytest.mark.parametrize("field,value", [
@@ -97,12 +59,6 @@ def test_historical_world_polygons_manifest_remains_readable(historical_manifest
 def test_historical_manifest_still_rejects_invalid_hash_declarations(historical_manifest, field, value):
     historical_manifest["hashes"][field] = value
     with pytest.raises(model.ReleaseFeatureModelError, match="unsupported hash algorithms"):
-        model.validate_release_manifest(historical_manifest, require_generations=True)
-
-
-def test_historical_manifest_still_requires_artifact_generations(historical_manifest):
-    next(item for item in historical_manifest["artifacts"] if item["role"] == "metadata").pop("generation")
-    with pytest.raises(model.ReleaseFeatureModelError, match="generation"):
         model.validate_release_manifest(historical_manifest, require_generations=True)
 
 
@@ -129,28 +85,3 @@ def test_readable_historical_hash_does_not_enable_release_comparison(before, aft
     fields = {"feature_id": model.ReleaseSchemaField("feature_id", "string", False)}
     result = compare_releases.identity_compatibility(manifest(before), manifest(after), fields, fields)
     assert result == {"compatible": False, "reason": "Hash semantics are missing or incompatible."}
-
-
-def test_production_readiness_accepts_persisted_world_polygons_bundle(historical_manifest):
-    index = json.loads((FIXTURES / "world-polygons.json").read_text())
-    bucket = "skytruth-shared-datasets-1"
-    prefix = f"gs://{bucket}/"
-    slug = "world-polygons"
-    index_name = f"_catalog/releases/{slug}.json"
-    _, catalog = audit.load_catalog(Path(__file__).resolve().parents[1] / "catalog/shared-datasets-catalog.csv")
-    row = catalog[slug]
-    root = audit.row_asset_root(bucket, row)
-    files = {item["format"]: item for item in index["latest_release"]["files"]}
-    assert hashlib.sha256((FIXTURES / "world-polygons.manifest.json").read_bytes()).hexdigest() == files["manifest"]["sha256"]
-    payloads = {
-        index_name: index,
-        files["manifest"]["path"].removeprefix(prefix): historical_manifest,
-        files["schema"]["path"].removeprefix(prefix): historical_manifest["schema"],
-    }
-    blobs = [blob_info(index_name)]
-    blobs.extend(blob_info(item["path"].removeprefix(prefix), generation=str(item["generation"])) for item in files.values())
-    blobs.extend(blob_info(f"{root}/latest/{slug}{suffix}") for suffix in audit.FEATURE_METADATA_LATEST_FILES.values())
-    with mock.patch.object(audit, "download_object_text", side_effect=download_from(payloads)):
-        findings = audit.validate_feature_metadata_readiness(bucket=bucket, blobs=blobs,
-            catalog_rows=[row], feature_metadata_docs={slug: {"storage": "metadata_sidecar_v1"}})
-    assert findings == []

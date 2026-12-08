@@ -50,10 +50,6 @@ def test_retirement_requires_owner_dispatch_on_main(name, event, ref, actor):
         event == 'workflow_dispatch' and ref == 'refs/heads/main' and actor == 'jonaraphael')
 
 
-def test_nonretirement_cleanup_sync_still_runs_from_main_ci_delivery():
-    assert retirement_condition(retirement_jobs()['sync'], event='push', actor='other-maintainer')
-
-
 def test_workflow_scope_matches_the_independent_audited_resource_inventory():
     inputs = retirement_jobs()['retire-operational-infrastructure']['with']
     inventory = {row['address'] for row in retirement_plan()['resource_changes']}

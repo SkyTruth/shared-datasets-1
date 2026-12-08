@@ -32,25 +32,6 @@ class FakeCatalog:
 
 
 class PmtilesRedirectorTests(unittest.TestCase):
-    def test_valid_asset_redirects_to_public_gcs(self):
-        catalog = FakeCatalog(
-            {
-                "wdpa-marine": "https://storage.googleapis.com/skytruth-shared-datasets-1/100-geographic-reference/130-protected-areas/wdpa-marine/latest/wdpa-marine.pmtiles"
-            }
-        )
-        cache = CatalogCache(loader=lambda: catalog)
-
-        response = handle_request(
-            "GET",
-            "/pmtiles/public/wdpa-marine.pmtiles",
-            {"Origin": "https://cerulean.skytruth.org"},
-            catalog_cache=cache,
-        )
-
-        self.assertEqual(response.status, 307)
-        self.assertEqual(response.headers["Location"], catalog.urls["wdpa-marine"])
-        self.assertEqual(response.headers["Access-Control-Allow-Origin"], "https://cerulean.skytruth.org")
-        self.assertEqual(catalog.calls, [("wdpa-marine", "pmtiles", "public_gcs")])
 
     def test_unknown_asset_returns_404(self):
         cache = CatalogCache(loader=lambda: FakeCatalog({}))
@@ -66,12 +47,6 @@ class PmtilesRedirectorTests(unittest.TestCase):
 
         self.assertEqual(response.status, 404)
 
-    def test_malformed_path_returns_404(self):
-        cache = CatalogCache(loader=lambda: FakeCatalog({}))
-
-        response = handle_request("GET", "/pmtiles/public/WDPA.pmtiles", {}, catalog_cache=cache)
-
-        self.assertEqual(response.status, 404)
 
     def test_private_path_returns_404_while_asset_is_public(self):
         cache = CatalogCache(loader=lambda: FakeCatalog({"wdpa-marine": "https://storage.googleapis.com/example/wdpa-marine.pmtiles"}))

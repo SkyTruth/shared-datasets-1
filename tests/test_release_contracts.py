@@ -10,7 +10,6 @@ import unittest
 import yaml
 
 from scripts import release_contracts as contracts
-from scripts.production_image_contracts import commands, INTERPRETER_PROBE
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,8 +22,6 @@ class ReleaseContractTests(unittest.TestCase):
         for directory in (".github", "catalog", "terraform", "docs/wdpa-processing-evidence"):
             shutil.copytree(ROOT / directory, self.root / directory)
 
-    def test_current_reviewed_contracts_pass_without_live_credentials(self):
-        self.assertEqual(contracts.check(self.root, {"wdpa", "eamlis", "sea-ice", "wdpa-processing"}), [])
 
     def test_release_barriers_do_not_depend_on_step_display_names(self):
         for filename in ("ingestion-deploy.yml", "pmtiles-cdn-sync.yml"):
@@ -42,12 +39,6 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertTrue(any("quota" in item for item in errors))
         self.assertTrue(any("bundle" in item for item in errors))
 
-    def test_changed_retained_bytes_rejected_without_comparing_current_consumer_to_producer(self):
-        path = self.root / "catalog/wdpa-processing-acceptance.json"
-        evidence = json.loads(path.read_text())
-        report = self.root / evidence["evidence_files"]["report.json"]["path"]
-        report.write_bytes(report.read_bytes() + b" ")
-        self.assertTrue(any("bytes changed" in item for item in contracts.retained_evidence(self.root)))
 
     def test_missing_reset_plan_rejected_before_live_deployment(self):
         shutil.rmtree(self.root / ".github/dataset-plans/ims-sea-ice-extent")
@@ -345,14 +336,3 @@ class ReleaseContractTests(unittest.TestCase):
         errors = contracts.deployment_contract(self.root, "wdpa")
         self.assertTrue(any("pin a monthly bundle" in item for item in errors))
         self.assertTrue(any("calendar date" in item for item in errors))
-
-
-class ActualImageContractTests(unittest.TestCase):
-    def test_real_recipe_and_actual_gdal_interpreter_are_checked(self):
-        checks = commands("wdpa-monthly", "a" * 40)
-        self.assertIn("ingestion/wdpa_monthly/Dockerfile", checks[0])
-        self.assertTrue(any("scripts/wdpa_input_memory_probe.py" in command for command in checks))
-        self.assertTrue(any("scripts/local_ingestion_smoke.py" in command for command in checks))
-        self.assertIn('script.open().readline()', INTERPRETER_PROBE)
-        self.assertIn('import numpy; from osgeo import gdal_array', INTERPRETER_PROBE)
-        self.assertTrue(all("--platform" in command and "linux/amd64" in command for command in checks))

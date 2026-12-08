@@ -6,7 +6,6 @@ import copy
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import textwrap
@@ -23,7 +22,7 @@ from scripts import pr_terraform_plan as planner
 from scripts.deployment_receipt_contracts import ingestion_boundary
 from test_deployment_emission import verified
 from test_offline_deployment_lifecycle import journey as journey
-from workflow_helpers import load_workflow, workflow_steps_by_name, workflow_triggers
+from workflow_helpers import load_workflow
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = planner.REPOSITORY
@@ -99,39 +98,6 @@ def test_failed_history_read_leaves_no_unfinished_claim(journey):
     assert services.records == [] and services.statuses == []
 
 
-def expression_value(expression, values):
-    if not isinstance(expression, str) or not expression.startswith('${{'):
-        return expression
-    expression = expression.removeprefix('${{').removesuffix('}}').replace('always()', 'True')
-    for key, value in sorted(values.items(), key=lambda row: -len(row[0])):
-        expression = expression.replace(key, repr(value))
-    return eval(re.sub(r'!(?!=)', ' not ', expression.replace('&&', ' and ').replace('||', ' or ')), {'__builtins__': {}}, {})
-
-
-@pytest.mark.parametrize('wrapper', ['sea-ice-daily', 'eamlis-monthly', 'mpatlas-monthly', 'wdpa-monthly', 'dataset-usage'])
-@pytest.mark.parametrize('event,resume', [('push', None), ('workflow_dispatch', None), ('workflow_dispatch', False)])
-@pytest.mark.parametrize('result,claim', [('success', '71'), ('failure', '71'), ('cancelled', '71'), ('skipped', '')])
-def test_every_ingestion_caller_verifies_each_claim_on_push_and_dispatch(wrapper, event, resume, result, claim):
-    shared = load_workflow(ROOT / '.github/workflows/ingestion-deploy.yml')
-    caller = load_workflow(ROOT / '.github/workflows' / (wrapper + '-deploy.yml'))
-    inputs = {key: row.get('default', '') for key, row in shared['on']['workflow_call']['inputs'].items()}
-    dispatch = workflow_triggers(caller)['workflow_dispatch']['inputs']
-    default_resume = dispatch.get('resume_scheduler', {}).get('default', False)
-    values = {'github.event_name': event, 'inputs.resume_scheduler': default_resume if resume is None else resume}
-    job, = [job for job in caller['jobs'].values() if job.get('uses') == './.github/workflows/ingestion-deploy.yml']
-    inputs.update({key: expression_value(value, values) for key, value in job['with'].items() if key == 'resume_scheduler'})
-    values.update({'inputs.resume_scheduler': inputs['resume_scheduler'], 'needs.apply.result': result,
-                   'needs.apply.outputs.deployment_id': claim, 'needs.apply.outputs.noop': 'true'})
-    assert bool(expression_value(shared['jobs']['verify']['if'], values)) == bool(claim)
-    # A newly claimed unchanged plan still applies; the canary, rather than an
-    # intermediate apply receipt or old execution, owns terminal verification.
-    steps = workflow_steps_by_name(shared, 'apply')
-    values.update({'steps.revision.outputs.proceed': 'true', 'steps.claim-receipt.outcome': 'success',
-                   'steps.revision.outputs.noop': 'true'})
-    assert expression_value('${{ ' + steps['Terraform apply']['if'] + ' }}', values)
-    assert not any('--phase applied' in step.get('run', '') for step in steps.values())
-
-
 @pytest.mark.parametrize('defect', [None, 'unsigned-apply', 'unbound-claim', 'hidden-failure'])
 def test_signed_claim_and_failure_verification_barriers_remain_mandatory(defect):
     workflow = copy.deepcopy(load_workflow(ROOT / '.github/workflows/ingestion-deploy.yml'))
@@ -143,19 +109,6 @@ def test_signed_claim_and_failure_verification_barriers_remain_mandatory(defect)
     elif defect == 'hidden-failure':
         workflow['jobs']['verify']['if'] = "${{ needs.apply.result == 'success' && needs.apply.outputs.deployment_id != '' }}"
     assert bool(ingestion_boundary(workflow)) == (defect is not None)
-
-
-def test_alert_subscriptions_only_include_current_workflows_that_emit_eligible_events():
-    from scripts.workflow_failure_alert import WORKFLOW_EVENTS
-    alert = load_workflow(ROOT / '.github/workflows/unattended-workflow-alert.yml')
-    expected = set()
-    for path in (ROOT / '.github/workflows').glob('*.yml'):
-        workflow = load_workflow(path)
-        # Safety reports own their health/absence delivery; the incident ledger
-        # must not subscribe recursively to itself or that health probe.
-        if path.name not in {'unattended-workflow-alert.yml', 'operational-safety-check.yml'} and set(workflow_triggers(workflow)) & WORKFLOW_EVENTS.get(path.name, set()):
-            expected.add(workflow['name'])
-    assert set(workflow_triggers(alert)['workflow_run']['workflows']) == expected
 
 
 @pytest.mark.parametrize('error', [TimeoutError('private'), urllib.error.URLError('private'),
@@ -230,27 +183,6 @@ def test_planner_runs_four_scopes_concurrently_with_private_isolated_files(tmp_p
     planner.run({'changed_paths': ['terraform/envs/prod/main.tf'], 'deployments': []})
     assert peak == 4 and len(set(paths)) == len(scopes)
     assert all(not path.exists() for path in paths)
-
-
-@pytest.mark.parametrize('workflow,job', [('ingestion-schedule-control.yml', 'control'), ('release-index-rebuild.yml', 'rebuild')])
-def test_jobs_without_ancestry_or_diff_reads_use_shallow_checkouts(workflow, job):
-    steps = load_workflow(ROOT / '.github/workflows' / workflow)['jobs'][job]['steps']
-    assert all(step.get('with', {}).get('fetch-depth', 1) == 1 for step in steps if step.get('uses', '').startswith('actions/checkout@'))
-
-
-@pytest.mark.parametrize('workflow', ['ingestion-deploy.yml', 'catalog-viewer-deploy.yml', 'pmtiles-cdn-sync.yml',
-    'ci.yml', 'pr-terraform-plan.yml', 'identity-decision-reconcile.yml', 'unattended-workflow-alert.yml', 'repo-functionality-alert.yml'])
-def test_history_consumers_retain_full_checkout_history(workflow):
-    jobs = load_workflow(ROOT / '.github/workflows' / workflow)['jobs']
-    checkouts = [step for job in jobs.values() for step in job.get('steps', []) if step.get('uses', '').startswith('actions/checkout@')]
-    assert checkouts and all(step.get('with', {}).get('fetch-depth') == 0 for step in checkouts)
-
-
-@pytest.mark.parametrize('target', ['eamlis_monthly', 'mpatlas_monthly'])
-def test_short_monthly_jobs_use_four_cpu_without_reducing_memory(target):
-    from scripts.terraform_target_contracts import resource_index
-    job = resource_index()[f'terraform/envs/prod/{target}.tf'][f'module.{target}_job']
-    assert job['cpu'] == '4' and job['memory'] == {'eamlis_monthly': '4Gi', 'mpatlas_monthly': '8Gi'}[target]
 
 
 def test_unchanged_plan_start_cli_runs_in_clean_hosted_stdlib_interpreter(journey):

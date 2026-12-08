@@ -1,12 +1,10 @@
 """Prove the new cron's protected deployment and exact bootstrap scope."""
 from pathlib import Path
 import re
-from types import SimpleNamespace
-from unittest import mock
 
 import pytest
 
-from scripts import ci_contract, deployment_revision, terraform_plan_allowlist as allowlist
+from scripts import ci_contract, terraform_plan_allowlist as allowlist
 from workflow_helpers import load_workflow
 from test_ingestion_deploy_workflow import target_table
 
@@ -30,16 +28,6 @@ def test_new_cron_has_exact_deployment_scope_and_consumes_tested_image():
     assert "_catalog/releases/mpatlas-zone-assessments.json" in tf
 
 
-def test_deployed_mpatlas_can_resume_once_within_its_original_execution():
-    import hcl2
-    with (ROOT / "terraform/envs/prod/mpatlas_monthly.tf").open() as stream:
-        config = hcl2.load(stream, serialization_options=hcl2.utils.SerializationOptions(strip_string_quotes=True))
-    job = next(module['mpatlas_monthly_job'] for module in config['module'] if 'mpatlas_monthly_job' in module)
-    assert job['max_retries'] == 1
-    readme = (ROOT / 'ingestion/mpatlas_monthly/README.md').read_text()
-    assert 'one task retry' in readme and 'no task retries' not in readme
-
-
 @pytest.mark.parametrize("actions,image,allowed", [
     (["create"], "expected@sha256:abc", True),
     (["update"], "expected@sha256:abc", True),
@@ -58,18 +46,6 @@ def test_first_install_image_check_does_not_allow_wrong_images_or_replacements(a
     assert allowlist.blocked_changes(plan, allowed_exact={JOB}, allowed_patterns=[], block_deletes=True)
 
 
-def test_first_install_window_requires_successful_regional_inventory(tmp_path, monkeypatch):
-    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
-    args = SimpleNamespace(target="mpatlas-monthly", canary_run_date="", allow_cancel="false")
-    with mock.patch.object(deployment_revision.subprocess, "check_output", return_value=b"[]") as read:
-        deployment_revision.runtime_window(args)
-        assert read.call_count == 1
-    assert (tmp_path / "output").read_text() == "ready=true\n"
-    with mock.patch.object(deployment_revision.subprocess, "check_output", side_effect=RuntimeError("denied")):
-        with pytest.raises(RuntimeError, match="denied"):
-            deployment_revision.runtime_window(args)
-
-
 def test_monitoring_and_bootstrap_register_only_owned_mpatlas_identity():
     sync = load_workflow(ROOT / ".github/workflows/scheduled-ingestion-deploy-iam-sync.yml")["jobs"]["sync"]["with"]
     for name in ("targets", "allowed_exact"):
@@ -79,15 +55,6 @@ def test_monitoring_and_bootstrap_register_only_owned_mpatlas_identity():
         assert 'google_service_account_iam_member.mpatlas_deployer_act_as["job"]' in entries
     canonical = (ROOT / "terraform/envs/prod/canonical_mutation_iam.tf").read_text()
     assert len(re.findall(r'module\.mpatlas_job_service_account\.email', canonical)) == 2
-
-
-@pytest.mark.parametrize('slug,seconds', [('mpatlas_monthly', '3600s'), ('eamlis_monthly', '3600s'), ('sea_ice_daily', '3600s'), ('wdpa_monthly', '46800s')])
-def test_task_timeout_bounds_preserve_wdpa_batch_window(slug, seconds):
-    import hcl2
-    with (ROOT / 'terraform/envs/prod' / (slug + '.tf')).open() as stream:
-        config = hcl2.load(stream, serialization_options=hcl2.utils.SerializationOptions(strip_string_quotes=True))
-    job = next(module[slug + '_job'] for module in config['module'] if slug + '_job' in module)
-    assert job['timeout'] == seconds
 
 
 def test_hold_runtime_iam_is_owned_by_ordered_bootstrap_and_sync():

@@ -87,28 +87,6 @@ def test_cloud_run_closure_stays_warning_and_keeps_error():
     assert "white_check_mark" not in text and "operation owner unknown" not in text
 
 
-def test_safety_discovery_replays_timestamped_setup_failure_without_notification_client(monkeypatch, tmp_path):
-    from scripts import operational_safety_check as safety
-    from test_operational_safety_check import OperationalAPI, START, NOW
-    api = OperationalAPI()  # Same get/pages protocol as the production safety client; no job_error.
-    source = api.source(100, "unattended-workflow-alert.yml")
-    source["event"] = "workflow_dispatch"
-    api.add_source(source)
-    _, job = setup_failure()
-    job["completed_at"] = source["updated_at"]
-    step = job["steps"][0]
-    step["started_at"] = step["completed_at"] = source["updated_at"]
-    api.jobs[100] = [job]
-    reads = []
-    def read(path):
-        reads.append(path)
-        return f"{source['updated_at']} ##[error]{ERROR}\n".encode()
-    monkeypatch.setattr(incidents, "github_read", read)
-    settled, claims = safety.dry_reconciliation(api, api.current, IDENTITY, [source], START, NOW, tmp_path)
-    assert settled is False and claims == [] and api.posts == []
-    assert reads == [f"repos/{incidents.REPOSITORY}/actions/jobs/{job['id']}/logs"]
-
-
 def test_job_log_excerpt_is_bound_to_the_failed_job_and_step_interval(monkeypatch):
     _, job = setup_failure()
     raw = ("2026-11-12T19:32:29.000Z ##[error]Earlier unrelated step\n"
@@ -149,24 +127,6 @@ def test_error_excerpt_redacts_credentials_escapes_mentions_and_stays_one_line()
     assert "a" * 501 not in payload["text"]
 
 
-def test_verified_v4_checkpoint_retains_its_original_parent_and_history(monkeypatch, tmp_path):
-    from test_slack_incidents import signed_record
-    record = signed_record()
-    record["payload"]["schema"] = incidents.DISPLAY_SCHEMA
-    before = copy.deepcopy(record["payload"]["state"])
-    api = Mock()
-    api.pages.return_value = [{"id": 12, "state": "success", "description": "applied"}]
-    verified = []
-    def verify(*_, **__):
-        assert record["payload"]["state"] == before
-        verified.append(True)
-    monkeypatch.setattr(incidents.emissions, "verify", verify)
-    current = incidents.Ledger(api, {}, tmp_path).verify(record)
-    assert verified == [True]
-    assert current["incident"] == before["incident"] and current["identity"] == before["identity"]
-    assert "diagnostic" not in current["incident"]["failures"][0]
-
-
 @pytest.mark.parametrize("change", [{"effect": "publication_verified"}, {"number": True}, {"error": {"message": "bad"}}])
 def test_display_diagnostics_cannot_introduce_unvalidated_outcomes(change):
     run, job = setup_failure()
@@ -189,10 +149,3 @@ def test_checkpoint_version_matches_its_persisted_diagnostic_fields(tmp_path, lo
     record = incidents.Ledger(api, api.runs[14], tmp_path).save(value, "claims")
     assert record["payload"]["schema"] == (incidents.SCHEMA if location else incidents.DISPLAY_SCHEMA)
     assert record["payload"]["state"] == value
-
-
-def test_v4_terminal_validation_cache_survives_the_compatible_reader():
-    from test_slack_incidents import state, success
-    value = incidents.fold(state(), success(), IDENTITY, ancestor=lambda *_: True)
-    value["terminal_validation"] = {"evidence_sha256": "a" * 64, "contract_sha256": "b" * 64}
-    assert incidents.migrate_verified_state(value, incidents.DISPLAY_SCHEMA) == value

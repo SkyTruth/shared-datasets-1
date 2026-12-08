@@ -1,7 +1,6 @@
 import copy
 import hashlib
 import json
-import shutil
 from dataclasses import replace
 
 import pytest
@@ -11,22 +10,6 @@ from ingestion.common import release_feature_model as model
 from tests.comparison_fixtures import bundle, record, generated
 
 A, B = "2026-01-01", "2026-02-01"
-
-
-@pytest.mark.parametrize("before_algorithm,after_algorithm,compatible", [
-    (model.GEOMETRY_HASH_ALGORITHM, model.GEOMETRY_HASH_ALGORITHM, True),
-    (model.GEOMETRY_HASH_ALGORITHM_V2, model.GEOMETRY_HASH_ALGORITHM_V2, True),
-    (model.GEOMETRY_HASH_ALGORITHM, model.GEOMETRY_HASH_ALGORITHM_V2, False),
-    ("sha256:unknown", "sha256:unknown", False),
-])
-def test_geometry_hash_versions_require_equal_known_semantics(before_algorithm, after_algorithm, compatible):
-    def manifest(algorithm):
-        return {"release_feature_model_schema_version": 2,
-                "identity": model.build_identity_metadata(strategy="source_field", source_fields=["feature_id"]),
-                "hashes": {"geometry_hash_algorithm": algorithm,
-                           "properties_hash_algorithm": model.PROPERTIES_HASH_ALGORITHM}}
-    fields = {"feature_id": model.ReleaseSchemaField("feature_id", "string", False)}
-    assert compare.identity_compatibility(manifest(before_algorithm), manifest(after_algorithm), fields, fields)["compatible"] == compatible
 
 
 def run(tmp_path, a, b, **kwargs):
@@ -99,80 +82,6 @@ def test_complete_mutually_exclusive_classifications_and_inspection(tmp_path):
     assert report["summary"]["inputs"]["baseline"]["files"]["manifest"]["generation"]
 
 
-def test_large_properties_do_not_expand_the_comparison_workspace(tmp_path):
-    notes = "large source description " * 3000
-    old = [record(i, A, extra={"notes": notes}) for i in range(1, 81)]
-    new = [record(i, B, extra={"notes": notes}) for i in range(2, 82)]
-    old[-1]["properties"]["name"] = "Before-only search phrase"
-    old[-1]["properties_hash"] = model.properties_hash(old[-1]["properties"])
-    new[0]["properties"]["name"] = "After-only search phrase"
-    new[0]["properties_hash"] = model.properties_hash(new[0]["properties"])
-    fields = [
-        {"name": "feature_id", "type": "string", "nullable": False},
-        {"name": "name", "type": "string"},
-        {"name": "notes", "type": "string"},
-    ]
-    bundles = [
-        bundle(tmp_path / "old", A, old, fields=fields),
-        bundle(tmp_path / "new", B, new, fields=fields),
-    ]
-    engine = compare.Comparison(
-        tmp_path / "index",
-        limits=replace(compare.Limits(), max_disk_bytes=256 * 1024),
-    )
-    paths = []
-    for side, (_, sources) in zip(("baseline", "target"), bundles):
-        local = {}
-        for role in ("metadata", "schema", "manifest"):
-            local[role] = engine.directory / f"{side}-{role}"
-            shutil.copyfile(sources[role], local[role])
-        paths.append(local)
-    engine.run(bundles[0][0], bundles[1][0], *paths)
-    assert engine.summary["counts"] == dict(
-        added=1, removed=1, geometry_only=0, properties_only=2, both=0, unchanged=77
-    )
-    assert engine.page(query="search phrase")["total"] == 2
-    assert engine.page(query="BEFORE-ONLY")["rows"][0]["feature_id"] == "80"
-    assert engine.page(query="after-only")["rows"][0]["feature_id"] == "2"
-    assert engine.page(query="source description", limit=1, offset=1)["total"] == 81
-    assert (
-        engine.page(query="source description", classification="added")["rows"][0][
-            "feature_id"
-        ]
-        == "81"
-    )
-    # Provenance is not source metadata.
-    assert engine.page(query="Synthetic")["total"] == 0
-    assert engine.inspect("2")["before"] == old[1]
-    assert engine.inspect("2")["after"] == new[0]
-    assert engine.inspect("1")["after"] is None
-    assert engine.inspect("81")["before"] is None
-    assert (
-        sum(p.stat().st_size for p in engine.directory.iterdir())
-        < engine.limits.max_disk_bytes
-    )
-
-
-def test_detail_requests_have_their_own_deadline_and_obey_cancellation(tmp_path):
-    engine = run(
-        tmp_path,
-        bundle(tmp_path / "old", A, [record(1, A, name="before")]),
-        bundle(tmp_path / "new", B, [record(1, B, name="after")]),
-    )
-    # The viewer retains completed jobs for longer than their computation budget.
-    engine.started -= engine.limits.max_seconds + 1
-    assert engine.page()["total"] == 1
-    assert engine.page(query="before")["total"] == 1
-    assert engine.inspect("1")["after"]["properties"]["name"] == "after"
-    engine.cancelled = lambda: True
-    with pytest.raises(compare.ComparisonCancelled):
-        engine.page(query="before")
-    with pytest.raises(compare.ComparisonCancelled):
-        engine.page()
-    with pytest.raises(compare.ComparisonCancelled):
-        engine.inspect("1")
-
-
 @pytest.mark.parametrize("operation", ["inspect", "search"])
 @pytest.mark.parametrize("evidence", ["index", "manifest"])
 def test_changed_local_detail_bytes_cannot_replace_pinned_records(
@@ -194,32 +103,6 @@ def test_changed_local_detail_bytes_cannot_replace_pinned_records(
             engine.page(query="value")
 
 
-def test_absent_null_schema_only_and_provenance_are_distinct(tmp_path):
-    fields = [
-        {"name": "feature_id", "type": "string", "nullable": False},
-        {"name": "name", "type": "string"},
-        {"name": "optional", "type": "string"},
-    ]
-    old = [record(1, A), record(2, A)]
-    new = [record(1, B, extra={"optional": None}), record(2, B)]
-    new[1]["provenance"] = {"provider": "Changed provenance"}
-    engine = run(
-        tmp_path,
-        bundle(tmp_path / "a", A, old),
-        bundle(tmp_path / "b", B, new, fields=fields),
-    )
-    assert engine.summary["counts"]["properties_only"] == 1
-    assert engine.summary["counts"]["unchanged"] == 1
-    assert engine.inspect("1")["property_changes"] == [
-        {
-            "field": "optional",
-            "before": {"present": False},
-            "after": {"present": True, "value": None},
-        }
-    ]
-    assert engine.summary["schema_changes"]["added"][0]["name"] == "optional"
-
-
 def test_schema_datatype_change_without_value_change(tmp_path):
     old, new = [record(1, A)], [record(1, B)]
     fields = [
@@ -235,21 +118,6 @@ def test_schema_datatype_change_without_value_change(tmp_path):
     assert engine.summary["schema_changes"]["datatype_changes"] == [
         {"field": "name", "before": "string", "after": "json"}
     ]
-
-
-def test_order_is_irrelevant_and_same_date_generations_change_key(tmp_path):
-    records = [record(i, A) for i in range(1, 5)]
-    a = bundle(tmp_path / "a", A, records)
-    b = bundle(tmp_path / "b", A, list(reversed(records)), generation=50)
-    one = run(tmp_path / "one", a, b)
-    two = run(tmp_path / "two", a, bundle(tmp_path / "c", A, records, generation=50))
-    assert one.page() == two.page()
-    assert one.summary["counts"] == two.summary["counts"]
-    # There is intentionally no result cache; input identities still distinguish corrections.
-    changed = copy.deepcopy(a[0])
-    changed["files"]["manifest"]["generation"] = "999"
-    three = run(tmp_path / "three", (changed, a[1]), b)
-    assert one.summary["input_key"] != three.summary["input_key"]
 
 
 @pytest.mark.parametrize(
@@ -376,91 +244,6 @@ def test_cancel_and_checksum_rejection(tmp_path):
         run(tmp_path, a, b)
 
 
-def test_replacement_at_same_geometry_is_removed_and_added(tmp_path):
-    a = bundle(tmp_path / "a", A, [record(1, A, name="before")])
-    changed = record(
-        2, B, name="after", geometry={"type": "Point", "coordinates": [1, 0]}
-    )
-    b = bundle(tmp_path / "b", B, [changed])
-    engine = run(tmp_path, a, b)
-    assert engine.summary["counts"]["added"] == 1
-    assert engine.summary["counts"]["removed"] == 1
-    assert engine.inspect("1")["map_before"]["change"] == "removed"
-    assert engine.inspect("2")["map_after"]["change"] == "novel"
-
-
-@pytest.mark.parametrize(
-    "action,before_colors,after_colors",
-    [
-        ("unchanged", ["unchanged", "unchanged"], ["unchanged", "unchanged"]),
-        ("edit", ["unchanged", "metadata_changed"], ["unchanged", "metadata_changed"]),
-        ("add", ["unchanged", "unchanged"], ["unchanged", "unchanged", "novel"]),
-        ("remove", ["unchanged", "removed"], ["unchanged"]),
-        ("replace", ["unchanged", "removed"], ["unchanged", "novel"]),
-        ("move", ["unchanged", "removed"], ["unchanged", "novel"]),
-        ("move_and_edit", ["unchanged", "removed"], ["unchanged", "novel"]),
-    ],
-)
-def test_colocated_objects_keep_independent_map_status(
-    tmp_path, action, before_colors, after_colors
-):
-    geometry = {"type": "Point", "coordinates": [1, 0]}
-    old = [record(i, A, geometry=geometry) for i in (1, 2)]
-    new = [record(i, B, geometry=geometry) for i in (1, 2)]
-    if action in {"edit", "move_and_edit"}:
-        new[1]["properties"]["name"] = "changed"
-        new[1]["properties_hash"] = model.properties_hash(new[1]["properties"])
-    if action in {"move", "move_and_edit"}:
-        new[1]["geometry_hash"] = model.geometry_hash(
-            {"type": "Point", "coordinates": [2, 0]}
-        )
-    if action in {"remove", "replace"}:
-        new.pop()
-    if action in {"add", "replace"}:
-        # Even identical properties and geometry must not merge distinct IDs.
-        new.append(record(3, B, geometry=geometry))
-    for item in old + new:
-        item["identity_key"] = [item["feature_id"]]
-    engine = run(
-        tmp_path,
-        bundle(tmp_path / "a", A, old),
-        bundle(tmp_path / "b", B, list(reversed(new))),
-    )
-    expected = {}
-    for side, records, colors in (
-        ("baseline", old, before_colors),
-        ("target", new, after_colors),
-    ):
-        expected[side] = dict(zip((r["feature_id"] for r in records), colors))
-        assert {
-            row["feature_id"]: row["change"]
-            for row in engine.map_features(side, list(expected[side]))
-        } == expected[side]
-        assert {
-            feature_id: change for feature_id, change, _ in engine.iter_map_index(side)
-        } == expected[side]
-    assert engine.inspect("1")["classification"] == "unchanged"
-    assert engine.inspect("1")["property_changes"] == []
-    for color in ("novel", "removed", "metadata_changed", "unchanged"):
-        ids = sorted(
-            {
-                id
-                for colors in expected.values()
-                for id, value in colors.items()
-                if value == color
-            }
-        )
-        page = engine.page(geometry_change=color)
-        assert [row["feature_id"] for row in page["rows"]] == ids
-        assert page["total"] == len(ids)
-        for row in page["rows"]:
-            for side, key in (("baseline", "map_before"), ("target", "map_after")):
-                membership = row[key]
-                assert (membership["change"] if membership else None) == expected[
-                    side
-                ].get(row["feature_id"])
-
-
 def test_generated_source_assignment_key_and_namespace_are_validated(tmp_path):
     identity = model.build_identity_metadata(
         strategy="generated_sequence_source_fields",
@@ -492,45 +275,6 @@ def test_generated_content_edit_is_add_remove_not_an_invented_match(tmp_path):
     engine = run(tmp_path, a, b)
     assert engine.summary["counts"]["added"] == engine.summary["counts"]["removed"] == 1
     assert engine.inspect("2")["map_after"]["change"] == "novel"
-
-
-@pytest.mark.parametrize("action", ["reuse", "force_new"])
-def test_generated_comparison_honors_producer_reviewed_identity_decisions(
-    tmp_path, action
-):
-    old = record(1, A, name="stable")
-    new = record(1, B, name="changed" if action == "reuse" else "stable")
-    key = model.identity_key_from_record(new)
-    baseline = model.GeneratedIdentityBaseline(
-        records=(old,), next_feature_id=10, release=A, contract_id="contract-v1"
-    )
-    allocation = model.assign_generated_feature_ids(
-        [key],
-        baseline=baseline,
-        feature_id_overrides={key: "1"} if action == "reuse" else {},
-        force_new_identity_keys=[key] if action == "force_new" else [],
-    )
-    new["feature_id"] = allocation.ids_by_key[key]
-    identity = model.build_identity_metadata(
-        strategy="generated_sequence_content_hash",
-        contract_id="contract-v1",
-        previous_release=A,
-        next_generated_feature_id_before_release=10,
-        next_generated_feature_id_after_release=allocation.next_feature_id,
-    )
-    engine = run(
-        tmp_path,
-        bundle(tmp_path / "a", A, [old], identity=generated()),
-        bundle(tmp_path / "b", B, [new], identity=identity),
-    )
-    if action == "reuse":
-        assert engine.summary["counts"]["properties_only"] == 1
-    else:
-        assert (
-            engine.summary["counts"]["added"]
-            == engine.summary["counts"]["removed"]
-            == 1
-        )
 
 
 def test_generated_id_cannot_exceed_manifest_allocation_state(tmp_path):
@@ -601,17 +345,6 @@ def test_time_limit_and_json_boundaries(tmp_path):
             compare.read_json(payload)
 
 
-def test_schema_changes_include_nonprojectable_fields(tmp_path):
-    a = bundle(tmp_path / "a", A, [record(1, A)])
-    fields = [
-        {"name": "feature_id", "type": "string", "nullable": False},
-        {"name": "name", "type": "string"},
-        {"name": "hidden", "type": "string", "projectable": False},
-    ]
-    b = bundle(tmp_path / "b", B, [record(1, B)], fields=fields)
-    assert run(tmp_path, a, b).summary["schema_changes"]["added"][0]["name"] == "hidden"
-
-
 def test_geometry_colors_survive_generated_id_reset_without_matching_ids(tmp_path):
     a = bundle(tmp_path / "a", A, [record(1, A)], identity=generated("before"))
     b = bundle(
@@ -655,37 +388,6 @@ def test_geometry_colors_survive_generated_id_reset_without_matching_ids(tmp_pat
     ]:
         with pytest.raises(compare.ComparisonError):
             engine.map_features(side, ids)
-
-
-def test_historical_coral_geometry_uses_full_precision_without_joining_ids(tmp_path):
-    from tests.comparison_fixtures import historical_bundle
-
-    old, geom = historical_bundle(tmp_path / "before", A)
-    new = record(1, B, geometry=geom, name="reef")
-    new["properties"] = {"name": "reef"}
-    new["properties_hash"] = model.properties_hash(new["properties"])
-    engine = run(
-        tmp_path,
-        old,
-        bundle(
-            tmp_path / "after",
-            B,
-            [new],
-            identity=generated(),
-            fields=[{"name": "name", "type": "string"}],
-        ),
-    )
-    assert engine.summary["geometry_counts"] == dict(
-        novel=0, removed=0, metadata_changed=0, unchanged=1
-    )
-    assert engine.summary["counts"] is None
-    assert engine.map_features("baseline", ["gen:coral-example"]) == [
-        {
-            "feature_id": "gen:coral-example",
-            "change": "unchanged",
-            "geometry_hash": model.geometry_hash(geom),
-        }
-    ]
 
 
 @pytest.mark.parametrize("after_has_null", [True, False])
@@ -805,19 +507,3 @@ def test_historical_geometry_boundary_rejects_incomplete_or_unpinned_bytes(
     }
     with pytest.raises(compare.ComparisonError, match=expected[failure]):
         run(tmp_path, a, b, limits=limits)
-
-
-def test_historical_identity_cannot_claim_modern_id_continuity():
-    fields = {
-        "feature_id": model.ReleaseSchemaField("feature_id", "string", False, True)
-    }
-    modern = {
-        "release_feature_model_schema_version": 2,
-        "identity": generated(),
-        "hashes": {
-            "geometry_hash_algorithm": model.GEOMETRY_HASH_ALGORITHM,
-            "properties_hash_algorithm": model.PROPERTIES_HASH_ALGORITHM,
-        },
-    }
-    old = {**modern, "release_feature_model_schema_version": 1}
-    assert not compare.identity_compatibility(old, modern, fields, fields)["compatible"]

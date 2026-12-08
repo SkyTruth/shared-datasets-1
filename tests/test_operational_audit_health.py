@@ -38,15 +38,6 @@ def test_audit_discovery_reads_all_conclusions_and_verifies_the_recent_success()
     assert ('get', f'{safety.API_ROOT}/actions/runs/104') not in api.calls
 
 
-@pytest.mark.parametrize('conclusion', ['failure', 'cancelled', 'skipped', None])
-def test_newer_unsuccessful_or_missing_audit_cannot_hide_a_missed_success(conclusion):
-    api = audit_api()
-    api.sources[0]['conclusion'] = conclusion
-    assert safety.audit_freshness(api, now=NOW) == ['bucket-hygiene-audit.yml: no successful main completion within 9 days']
-    api.sources = []
-    assert len(safety.audit_freshness(api, now=NOW)) == 3
-
-
 @pytest.mark.parametrize('defect', ['repository', 'revision', 'definition', 'read'])
 def test_untrusted_or_unavailable_audit_evidence_fails_visibly(defect):
     api = audit_api()

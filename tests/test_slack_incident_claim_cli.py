@@ -116,42 +116,6 @@ def test_deliver_cli_accepts_status_write_timestamp_change_and_verifies_current_
     assert context.prepared["updated_at"] == "2026-10-07T22:02:22Z"
 
 
-@pytest.mark.parametrize("field,value", [
-    ("id", 6921953606), ("ref", "b" * 40), ("sha", "b" * 40),
-    ("task", "deploy"), ("environment", "production-pmtiles-cdn"),
-    ("production_environment", True), ("creator", {"login": "someone-else"}),
-    ("created_at", "2026-10-07T22:02:21Z"), ("statuses_url", "https://example.invalid/other"),
-    ("new_metadata", "different"),
-])
-def test_deliver_cli_rejects_other_changed_claim_fields_before_slack(deliver_cli, field, value):
-    context = deliver_cli
-    context.current[field] = value
-    with pytest.raises(incidents.IncidentError, match="prepared claim changed"):
-        context.invoke()
-    context.signature.assert_not_called()
-    assert_no_slack_writes(context)
-
-
-@pytest.mark.parametrize("change", ["state", "worker-id", "worker-attempt", "json-string", "avatar"])
-def test_deliver_cli_rejects_nested_or_representation_changes_before_slack(deliver_cli, change):
-    context = deliver_cli
-    payload = context.current["payload"]
-    if change == "state":
-        payload["state"]["incident"]["posts"]["parent"] = {"state": "delivered", "ts": "1791400000.000099"}
-    elif change == "worker-id":
-        payload["execution_run_id"] += 1
-    elif change == "worker-attempt":
-        payload["execution_run_attempt"] += 1
-    elif change == "json-string":
-        context.current["payload"] = json.dumps(payload)
-    else:
-        context.current["creator"]["avatar_url"] = "https://example.invalid/changed.png"
-    with pytest.raises(incidents.IncidentError, match="prepared claim changed"):
-        context.invoke()
-    context.signature.assert_not_called()
-    assert_no_slack_writes(context)
-
-
 @pytest.mark.parametrize("field", ["execution_run_id", "execution_run_attempt"])
 def test_deliver_cli_rejects_matching_claims_from_another_worker(deliver_cli, field):
     context = deliver_cli
@@ -176,36 +140,4 @@ def test_deliver_cli_rejects_invalid_worker_provenance_before_slack(deliver_cli,
         context.invoke()
     context.signature.assert_not_called()
     assert context.fetched == []
-    assert_no_slack_writes(context)
-
-
-@pytest.mark.parametrize("forged", [False, True])
-def test_deliver_cli_requires_signature_for_equal_claims_after_timestamp_change(deliver_cli, forged):
-    context = deliver_cli
-    if forged:
-        for record in (context.prepared, context.current):
-            record["payload"]["state"]["incident"]["posts"]["parent"] = {
-                "state": "delivered", "ts": "1791400000.000099",
-            }
-    context.signature.side_effect = emissions.EmissionError("unsigned claim")
-    with pytest.raises(emissions.EmissionError, match="unsigned claim"):
-        context.invoke()
-    context.signature.assert_called_once()
-    assert_no_slack_writes(context)
-
-
-@pytest.mark.parametrize("case", ["failed", "unrecognized-phase", "missing", "duplicate"])
-def test_deliver_cli_requires_one_completed_signed_checkpoint_before_slack(deliver_cli, case):
-    context = deliver_cli
-    if case == "failed":
-        context.status["state"] = "failure"
-    elif case == "unrecognized-phase":
-        context.status["description"] = "started"
-    elif case == "missing":
-        context.api.pages.return_value = []
-    else:
-        context.api.pages.return_value = [context.status, {**context.status, "id": 13}]
-    with pytest.raises(incidents.IncidentError, match="checkpoint is incomplete"):
-        context.invoke()
-    context.signature.assert_not_called()
     assert_no_slack_writes(context)

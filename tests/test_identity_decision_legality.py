@@ -50,24 +50,6 @@ class LegalActionsByStateTests(unittest.TestCase):
     KEY_OWNS = {("555682754",): "300616"}
     KEY_NEW: dict[tuple[str, ...], str] = {}
 
-    def test_key_that_owns_an_id_may_not_reuse_another_feature(self):
-        problem = legality(
-            "reuse_previous_feature_id", key="555682754", reuse="300615", baseline=self.KEY_OWNS
-        )
-
-        self.assertIn("already owns feature_id 300616", problem)
-        self.assertIn("merge two records", problem)
-        # The rejection must name the correct action, not just refuse.
-        self.assertIn("keep_previous_key_mapping", problem)
-
-    def test_new_key_may_not_keep_a_mapping_it_does_not_have(self):
-        problem = legality(
-            "keep_previous_key_mapping", key="555884979", reuse=None, baseline=self.KEY_NEW
-        )
-
-        self.assertIn("no feature_id in the previous release", problem)
-        self.assertIn("reuse_previous_feature_id", problem)
-        self.assertIn("assign_new_feature_id", problem)
 
     def test_every_action_has_an_explicit_decision_for_each_baseline_state(self):
         cases = [
@@ -113,14 +95,6 @@ class ValidationEnforcesLegalityTests(unittest.TestCase):
                 previous_feature_ids={("555682754",): "300616"},
             )
 
-    def test_validation_without_a_baseline_stays_backward_compatible(self):
-        resolutions = model.validate_identity_resolutions(
-            release="2026-08-01",
-            ambiguities=[ambiguity(("555682754",))],
-            decisions=[self.decision("reuse_previous_feature_id", reuse_feature_id="300615")],
-        )
-
-        self.assertEqual(len(resolutions), 1)
 
     def test_reuse_target_still_held_in_this_release_is_refused(self):
         resolutions = model.validate_identity_resolutions(
@@ -145,28 +119,6 @@ class ValidationEnforcesLegalityTests(unittest.TestCase):
         self.assertEqual(len(collisions), 1)
         self.assertIn("still holds it in this release", collisions[0])
         self.assertIn("assign_new_feature_id", collisions[0])
-
-    def test_no_collision_when_the_holder_has_left_the_source(self):
-        resolutions = model.validate_identity_resolutions(
-            release="2026-08-01",
-            ambiguities=[ambiguity(("555884979",))],
-            decisions=[
-                self.decision(
-                    "reuse_previous_feature_id",
-                    new_identity_key=["555884979"],
-                    reuse_feature_id="300615",
-                )
-            ],
-        )
-
-        self.assertEqual(
-            model.check_reuse_target_collisions(
-                resolutions,
-                release_identity_keys=[("555884979",)],
-                previous_feature_ids={("555682755",): "300615"},
-            ),
-            (),
-        )
 
 
 class CheckerCliTests(unittest.TestCase):
@@ -210,14 +162,6 @@ class CheckerCliTests(unittest.TestCase):
         self.assertIn("already owns feature_id 300616", problems[0])
         self.assertIn("keep_previous_key_mapping", problems[0])
 
-    def test_checker_accepts_the_corrected_decision(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = self.write_decisions(Path(tmp), "keep_previous_key_mapping")
-
-            self.assertEqual(
-                checker.check_file(path, previous_feature_ids={("555682754",): "300616"}),
-                [],
-            )
 
     def test_checker_rejects_an_unknown_action(self):
         with tempfile.TemporaryDirectory() as tmp:

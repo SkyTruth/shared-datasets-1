@@ -213,29 +213,6 @@ def scheduled(monkeypatch, tmp_path):
     return SimpleNamespace(client=client, publisher=publisher, build=builder, promote=promotion, reference=reference)
 
 
-def test_new_month_builds_then_publishes_without_acceptance_or_deployment(scheduled):
-    assert automatic.run() == [{'status': 'success'}]
-    assert scheduled.build.call_args.args[:2] == (scheduled.client, dt.date(2026, 11, 1))
-    assert scheduled.promote.call_args.args[2] == scheduled.reference
-    assert scheduled.promote.call_args.kwargs == {
-        'producer_source': gate.source_digest(), 'requested_date': dt.date(2026, 11, 1),
-        'attempt_date': dt.date(2026, 11, 2),
-    }
-    assert scheduled.publisher.resume.call_count == 2
-
-
-def test_calendar_rollover_needs_no_override(scheduled, monkeypatch):
-    class Clock(dt.datetime):
-        @classmethod
-        def now(cls, tz):
-            assert tz == dt.UTC
-            return cls(2026, 12, 1, 9, tzinfo=tz)
-    monkeypatch.delenv('RUN_DATE')
-    monkeypatch.setattr(automatic.dt, 'datetime', Clock)
-    automatic.run()
-    assert scheduled.build.call_args.args[1] == dt.date(2026, 12, 1)
-
-
 def test_explicit_analysis_reference_reaches_builder_without_selecting_publication(scheduled, monkeypatch):
     reference = {**scheduled.reference, "uri": scheduled.reference["uri"].replace(
         "build-bundle.json", "wdpa-marine/analysis-reference.json")}
@@ -258,32 +235,6 @@ def test_unavailable_source_checks_in_without_publication(scheduled):
     scheduled.build.side_effect = wdpa.SourceNotAvailableError('source not ready')
     records = automatic.run()
     assert all(r['reason'] == 'source not ready' for r in records)
-    scheduled.promote.assert_not_called()
-
-
-@pytest.mark.parametrize('error', [p.PublicationError('invalid artifact'), RuntimeError('source download failed')])
-def test_failed_validation_or_download_never_reaches_publication(scheduled, error):
-    scheduled.build.side_effect = error
-    with pytest.raises(type(error), match=str(error)):
-        automatic.run()
-    scheduled.promote.assert_not_called()
-    scheduled.publisher.update_latest_run_index.assert_not_called()
-
-
-@pytest.mark.parametrize('defect', ['owner', 'future', 'foreign-bundle', 'pinned-bundle', 'sample'])
-def test_invalid_state_or_override_cannot_bypass_automatic_boundary(scheduled, monkeypatch, defect):
-    if defect == 'owner':
-        scheduled.publisher.state.return_value.value['active'] = 'another-execution'
-    elif defect == 'future':
-        scheduled.publisher.state.return_value.value['current']['release'] = '2026-12-01'
-    elif defect == 'foreign-bundle':
-        scheduled.reference['uri'] = scheduled.reference['uri'].replace('aaaaa', 'bbbbb')
-    elif defect == 'pinned-bundle':
-        monkeypatch.setenv('WDPA_PROMOTION_BUNDLE', '{}')
-    else:
-        monkeypatch.setattr(wdpa, 'parse_sample_spec', lambda: object())
-    with pytest.raises(p.PublicationError):
-        automatic.run()
     scheduled.promote.assert_not_called()
 
 

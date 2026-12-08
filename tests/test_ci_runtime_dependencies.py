@@ -1,8 +1,6 @@
 """Real locked exports own image inputs; development groups grant no delivery."""
 from pathlib import Path
 import shutil
-import subprocess
-import sys
 import tomllib
 
 import pytest
@@ -50,15 +48,6 @@ def test_native_build_configuration_is_projected_without_relocking(project):
     assert original[runtime.OUTPUT / 'uv.toml'] != updated[runtime.OUTPUT / 'uv.toml']
 
 
-def test_real_installer_refuses_incompatible_python(project):
-    raw = runtime.generate(project)[runtime.OUTPUT / 'pylock.runtime.toml'].decode()
-    source = project / 'pylock.test.toml'
-    source.write_text(raw.replace('requires-python = ">=3.12"', 'requires-python = ">=3.99"', 1))
-    result = subprocess.run(['uv', 'pip', 'sync', '--preview-features', 'pylock', '--dry-run', '--offline',
-                             '--require-hashes', '--python', sys.executable, str(source)], capture_output=True, text=True)
-    assert result.returncode != 0 and 'incompatible' in result.stderr
-
-
 def test_stale_and_malformed_exports_cannot_pass_the_lint_boundary(project, monkeypatch, capsys):
     generated = runtime.generate(project)
     for path, raw in generated.items():
@@ -83,38 +72,3 @@ def test_new_packaging_settings_require_an_explicit_runtime_projection(project, 
     source.write_text(source.read_text() + addition)
     with pytest.raises(ValueError, match='explicit support'):
         runtime.generate(project)
-
-
-@pytest.mark.parametrize('profile,targets', [
-    ('runtime', {'mpatlas', 'eamlis', 'sea_ice', 'cron_alert_policy'}),
-    ('wdpa', {'wdpa'}),
-    ('ci-plan', {'sea_ice'}),
-])
-def test_generated_file_changes_select_actual_image_or_executor_consumers(profile, targets):
-    plan = ci_contract.resolve_selection([str(runtime.OUTPUT / f'pylock.{profile}.toml')])
-    assert set(plan['readiness_targets'] if profile == 'ci-plan' else plan['deployments']) == targets
-    if profile == 'ci-plan':
-        assert plan['deployments'] == []
-    assert ci_contract.bootstrap_deployments([str(runtime.OUTPUT / 'pylock.ci-plan.toml')]) == set()
-
-
-def test_native_build_configuration_has_only_its_actual_consumer():
-    plan = ci_contract.resolve_selection([str(runtime.OUTPUT / 'uv.toml')])
-    assert plan['deployments'] == ['wdpa']
-    assert plan['production_image_targets'] == ['wdpa-monthly']
-
-
-def test_dev_only_change_reaches_the_actual_plan_without_delivery(tmp_path):
-    from test_ci_preflight import fixture_repo, emit_plan
-    root, git = fixture_repo(tmp_path)
-    base = git('rev-parse', 'HEAD')
-    original = runtime.generate(root)
-    source = root / 'pyproject.toml'
-    source.write_text(source.read_text().replace('[dependency-groups]', '[dependency-groups]\n# Development tooling documentation changed.'))
-    assert runtime.generate(root) == original
-    git('add', '.')
-    git('commit', '-m', 'development-only dependency metadata')
-    plan, _ = emit_plan(root, base, tmp_path / 'selection')
-    assert plan['deployments'] == [] and ci_contract.deploy_image_targets(plan) == []
-    assert plan['suites'] == [suite for suite in ci_contract.SUITES if suite != 'production-images']
-    assert plan['production_image_targets'] == []

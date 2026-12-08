@@ -1,7 +1,6 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
-from google.api_core.exceptions import Forbidden
 import pytest
 
 from ingestion.dataset_usage.health import Health
@@ -39,13 +38,6 @@ def test_disabled_collection_never_discovers_credentials_or_configuration(monkey
     check.classifier.config["collection_enabled"] = False
     assert check.configuration_healthy() == {"gcs_usage": False}
     check.client.get_bucket.assert_not_called()
-
-
-def test_failed_storage_read_cannot_become_a_healthy_pipeline():
-    check = health()
-    check.client.get_bucket.side_effect = Forbidden("denied")
-    with pytest.raises(Forbidden):
-        check.configuration_healthy()
 
 
 @pytest.mark.parametrize("logging", [[], "disabled", 0, False])

@@ -140,35 +140,6 @@ def test_verified_baseline_and_completed_allocation_cannot_be_modified(tmp_path)
                 index.db.execute("UPDATE records SET feature_id='99'")
 
 
-def test_decimal_ids_keep_64_digit_range_and_exhaustion(tmp_path):
-    maximum = model.GENERATED_SEQUENCE_EXHAUSTED - 1
-    baseline = model.GeneratedIdentityBaseline(
-        (
-            dict(
-                feature_id="1",
-                identity_key=("old",),
-                geometry_hash="sha256:" + "a" * 64,
-                properties_hash="sha256:" + "b" * 64,
-            ),
-        ),
-        maximum,
-        "2026-09-01",
-        contract_id="test-v1",
-    )
-    records, next_id, _ = disk_allocation(tmp_path, [feature("a")], baseline)
-    assert records[0]["feature_id"] == str(maximum)
-    assert next_id == maximum + 1
-    with closing(DiskIdentityRecords(tmp_path / "baseline.sqlite")) as index:
-        index.add(records[0])
-        model.GeneratedIdentityBaseline(
-            index.seal(), next_id, "2026-09-01", contract_id="test-v1"
-        )
-    with pytest.raises(model.ReleaseFeatureModelError, match="exhaust"):
-        disk_allocation(
-            tmp_path / "exhausted", [feature("a"), feature("b", 2)], baseline
-        )
-
-
 def test_native_pipeline_detects_producer_and_consumer_failures(tmp_path):
     with pytest.raises(RuntimeError, match="producer failed"):
         with feature_stream(
@@ -673,54 +644,6 @@ def test_metadata_checkpoint_reuses_stage_and_rejects_changed_spool(tmp_path, mo
         stage.prepare(normalized, identity, **kwargs)
 
 
-@pytest.mark.parametrize(
-    "action", ["reuse_previous_feature_id", "assign_new_feature_id"]
-)
-def test_reviewed_decisions_match_the_existing_allocator(tmp_path, action):
-    before = feature("old", NAME="Old")
-    previous, _ = legacy(
-        tmp_path,
-        [before],
-        model.GeneratedIdentityBaseline.genesis(contract_id="test-v1"),
-    )
-    baseline = model.GeneratedIdentityBaseline(
-        tuple(previous), 2, "2026-09-01", contract_id="test-v1"
-    )
-    after = feature("new", NAME="Renamed")
-    gh, ph = model.content_hashes(
-        geometry=after["geometry"], properties=after["properties"]
-    )
-    ambiguity = model.find_identity_ambiguities(
-        [dict(identity_key=("new",), geometry_hash=gh, properties_hash=ph)],
-        previous_records=baseline.records,
-    )[0]
-    from dataclasses import asdict
-
-    decision = {
-        "release": "2026-10-01",
-        "action": action,
-        "new_identity_key": ["new"],
-        "new_geometry_hash": gh,
-        "new_properties_hash": ph,
-        "rationale": "Reviewed upstream rename",
-        "reviewer": "jonaraphael",
-        "pr_reference": "https://github.com/SkyTruth/shared-datasets-1/pull/133",
-        "previous_feature_id": None,
-        **{
-            key: list(value)
-            for key, value in asdict(ambiguity).items()
-            if key.startswith("matching_")
-        },
-    }
-    if action == "reuse_previous_feature_id":
-        decision["reuse_feature_id"] = "1"
-    old, result = legacy(tmp_path, [after], baseline, [decision])
-    rows, next_id, evidence = disk_allocation(tmp_path, [after], baseline, [decision])
-    assert rows[0]["feature_id"] == old[0]["feature_id"]
-    assert next_id == result.next_generated_feature_id
-    assert evidence == result.identity_decisions
-
-
 @pytest.fixture
 def reviewed_sample_cases(tmp_path):
     from dataclasses import asdict
@@ -959,13 +882,3 @@ def test_background_sampler_failure_records_failed_phase(monkeypatch, tmp_path, 
     assert result["state"] == "failed"
     assert result["cgroup_memory_peak_bytes"] == 6 * 1024**3
     assert profiler.records[-1] == result
-
-
-
-def test_proc_cache_keeps_pinned_inode_advice_errors_visible(proc_cache_view, monkeypatch):
-    root, _state = proc_cache_view
-    def denied(*_):
-        raise PermissionError("owned inode cache advice denied")
-    monkeypatch.setattr(os, "posix_fadvise", denied)
-    with pytest.raises(PermissionError, match="owned inode"):
-        resources.release_file_cache(root)

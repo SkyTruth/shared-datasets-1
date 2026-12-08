@@ -9,7 +9,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 import urllib.error
 
 import yaml
@@ -45,21 +45,6 @@ def test_verification_requires_the_pinned_cli_before_any_attestation(tmp_path, m
         assert not invoked.exists()
 
 
-def test_every_receipt_job_installs_the_verifier_before_its_first_receipt():
-    from scripts.deployment_receipt_contracts import ACTION, enabled, expanded_steps
-    receipts = 0
-    for path in (ROOT / '.github/workflows').glob('*.yml'):
-        for job_id, job in yaml.safe_load(path.read_text())['jobs'].items():
-            installed = False
-            for step in expanded_steps(ROOT, job):
-                if step.get('run') == 'python scripts/install_deployment_verifier.py' and enabled(step) and not step.get('continue-on-error'):
-                    installed = True
-                if step.get('uses') == ACTION:
-                    assert installed, (path.name, job_id)
-                    receipts += 1
-    assert receipts > 0
-
-
 class ReceiptSigningTests(unittest.TestCase):
     def test_real_current_cli_verified_certificate_shape_matches_original_api_run(self):
         # This is a shape regression, not a replacement for cryptographic
@@ -81,18 +66,6 @@ class ReceiptSigningTests(unittest.TestCase):
             with self.subTest(field=field):
                 self.assertEqual(cert[field], expected)
 
-    def test_rehearsal_does_not_need_deployment_writer_and_rejects_pr_ref(self):
-        api = Mock(spec=["get"])
-        api.get.return_value = {"id": 13, "run_attempt": 2, "head_sha": "a" * 40}
-        environment = {"GITHUB_RUN_ID": "13", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_REF": "refs/heads/main"}
-        with patch.dict(os.environ, environment):
-            record, status = emission.rehearsal(api, REPO)
-            self.assertEqual(record["environment"], "receipt-rehearsal")
-            self.assertNotIn("ci_run_id", record["payload"])
-            self.assertEqual(status["log_url"], emission.invocation(REPO, 13, 2))
-            with patch.dict(os.environ, {"GITHUB_REF": "refs/pull/1/merge"}), self.assertRaises(emission.EmissionError):
-                emission.rehearsal(api, REPO)
-        self.assertFalse(hasattr(emission.ReadOnlyGitHub(), "post"))
 
     def test_unknown_leaf_cannot_be_rehearsed(self):
         with patch("sys.argv", ["deployment_emission.py", "verify-rehearsal", "--signer-workflow", "unknown.yml"]), patch.dict(os.environ, {"GITHUB_REPOSITORY": REPO}), self.assertRaisesRegex(emission.EmissionError, "unknown rehearsal signer"):

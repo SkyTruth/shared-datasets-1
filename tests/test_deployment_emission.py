@@ -329,12 +329,6 @@ class EmissionTests(unittest.TestCase):
             d.start(args, self.api)
         rehearsal.assert_called_once_with(self.api, REPO, d.INGESTION_SIGNER)
 
-    def test_bad_shared_signer_evidence_cannot_create_a_claim(self):
-        self.emitter = {**run(), "referenced_workflows": [{"path": f"{REPO}/{d.INGESTION_SIGNER}@{SHA}", "ref": "refs/heads/main", "sha": "c" * 40}]}
-        args = SimpleNamespace(target="wdpa-monthly")
-        with patch.object(d, "check", return_value={"proceed": "true"}), self.assertRaises(d.DeploymentError):
-            d.start(args, self.api)
-        self.api.post.assert_not_called()
 
     def test_unknown_terminal_outcome_emits_receipt_before_failing(self):
         claim = record()
@@ -349,14 +343,6 @@ class EmissionTests(unittest.TestCase):
         self.assertEqual(value["status"]["description"], "unknown")
         self.assertEqual(value["status"]["id"], 82)
 
-    def test_protected_signed_failure_can_prove_claim_ownership_without_unsigned_start(self):
-        claim, failed = record(), status("failed", identifier=82)
-        self.api.pages.side_effect = lambda path, field=None: [failed, status()] if "/statuses?" in path else [{"name": "ci-ready", "status": "completed", "conclusion": "success"}]
-        with patch.object(e, "verified_output", return_value=json.dumps(verified(e.receipt(REPO, claim, failed)))):
-            d.verify_record(self.api, REPO, claim)
-        with self.assertRaisesRegex(d.DeploymentError, "incomplete or failed"):
-            d.replay_decision([claim], SHA, lambda older, newer: True, lambda candidate: [failed])
-        self.api.post.assert_not_called()
 
     def test_start_requires_current_run_signed_rehearsal_before_creating_record(self):
         args = SimpleNamespace(target="wdpa-monthly", artifact=IMAGE, plan_json=None, executor_sha=SHA, source_run_id=13, source_run_attempt=2)

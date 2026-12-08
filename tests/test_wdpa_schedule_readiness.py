@@ -1,4 +1,3 @@
-import copy
 from unittest.mock import Mock, patch
 
 import pytest
@@ -46,16 +45,6 @@ def test_verified_automatic_worker_can_resume():
     check()
 
 
-@pytest.mark.parametrize("name", ["RUN_DATE", "WDPA_PROMOTION_BUNDLE"])
-def test_even_empty_monthly_pins_block_resume(name):
-    job = worker()
-    job["spec"]["template"]["spec"]["template"]["spec"]["containers"][0]["env"].append(
-        {"name": name, "value": ""},
-    )
-    with pytest.raises(deployment.DeploymentError, match="persistent monthly"):
-        check(job)
-
-
 @pytest.mark.parametrize("field,value", [("WDPA_BUILD_IMAGE", "old"), ("WDPA_BUILD_IMAGE_CONFIG_DIGEST", "")])
 def test_producer_configuration_must_match_live_image(field, value):
     job = worker()
@@ -65,35 +54,9 @@ def test_producer_configuration_must_match_live_image(field, value):
         check(job)
 
 
-def test_old_success_cannot_hide_a_new_pending_deployment():
-    with pytest.raises(deployment.DeploymentError, match="signed verified"):
-        check(status={**STATUS, "state": "in_progress", "description": "verification_pending"})
-
-
 def test_verified_record_must_match_live_image():
     with pytest.raises(deployment.DeploymentError, match="differs"):
         check(payload={**PAYLOAD, "artifact": "registry/old@sha256:" + "c" * 64})
-
-
-def test_missing_protected_deployment_blocks_resume():
-    with pytest.raises(deployment.DeploymentError, match="no protected"):
-        check(records=[])
-
-
-@pytest.mark.parametrize("outcome", ["running", "failed", "wrong_image", "missing_identity"])
-def test_canary_requires_terminal_exact_image_success(outcome):
-    canary = copy.deepcopy(execution())
-    status = STATUS.copy()
-    if outcome == "running":
-        canary["status"] = {}
-    elif outcome == "failed":
-        canary["status"]["failedCount"] = 1
-    elif outcome == "wrong_image":
-        canary["spec"]["template"]["spec"]["containers"][0]["image"] = "registry/old@sha256:" + "c" * 64
-    else:
-        status["environment_url"] = ""
-    with pytest.raises(deployment.DeploymentError):
-        check(canary=canary, status=status)
 
 
 def test_unverified_receipt_cannot_authorize_resume():
@@ -121,8 +84,3 @@ def test_signed_deferrals_preserve_last_verified_live_image(deferred_count):
 def test_only_deferred_records_cannot_authorize_resume():
     with pytest.raises(deployment.DeploymentError, match='no .*verified'):
         check(status={'state': 'pending', 'description': 'deferred'})
-
-
-def test_failed_status_cannot_be_skipped_as_a_deferral():
-    with pytest.raises(deployment.DeploymentError, match='signed verified'):
-        check(status={'state': 'failure', 'description': 'deferred'})

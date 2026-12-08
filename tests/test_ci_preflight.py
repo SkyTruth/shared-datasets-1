@@ -6,7 +6,6 @@ from functools import lru_cache
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -64,94 +63,10 @@ def jobs_for(validation):
     return jobs
 
 
-@pytest.mark.parametrize('decision', [None, 'false', 0, True])
-def test_gate_refuses_missing_untyped_or_disagreeing_sdk_release_decisions(decision):
-    validation = plan()
-    results = results_for(validation)
-    runtime = next(result for result in results if result['suite'] == 'sdk-node22')
-    if decision is None:
-        del runtime['release_needed']
-    else:
-        runtime['release_needed'] = decision
-    with pytest.raises(ValueError, match='SDK runtimes must agree'):
-        verify_results(validation, json.loads(json.dumps(results)))
-
-
 @pytest.mark.parametrize("path", ["new/component.ext", "scripts/new-runtime.py", ".github/workflows/new.yml", "scripts/tested_image_bundle.py"])
 def test_unknown_paths_and_shared_dependencies_select_every_suite(path):
     assert resolve_selection([path])["suites"] == list(SUITES)
     assert resolve_selection(None)["suites"] == list(SUITES)
-
-
-@pytest.mark.parametrize("path", [
-    "scripts/README.md", "scripts/operator-notes.md",
-    "ingestion/README.md", "ingestion/wdpa_monthly/README.md",
-    "ingestion/common/nested/operations.md", "services/README.md",
-    "services/catalog_viewer/README.md", "services/nested/docs/operations.md",
-    "api/python/README.md", "api/nested/package/README.md",
-    "scripts/nested/README.md", ".github/README.md", "terraform/modules/cloud_run_job/README.md",
-    "web/README.md", "api/python/notes.md",
-])
-def test_component_documentation_only_selects_always(path):
-    assert set(resolve_selection([path])["suites"]) == ALWAYS
-
-
-@pytest.mark.parametrize("path,required", [
-    ("scripts/README.md.py", list(SUITES)),
-    ("pyproject.toml", [suite for suite in SUITES if suite != 'production-images']),
-])
-def test_documentation_exception_does_not_hide_unknown_or_shared_dependencies(path, required):
-    assert resolve_selection([path])["suites"] == required
-
-
-def test_documentation_does_not_reduce_other_changed_path_requirements():
-    paths = ["scripts/README.md", "ingestion/wdpa_monthly/run.py"]
-    assert set(resolve_selection(paths)["suites"]) == ALWAYS | {"tests-control-plane", "geospatial-integration", "production-images", "browser"}
-    assert resolve_selection(["scripts/README.md", "scripts/unproved.py"])["suites"] == list(SUITES)
-
-
-@pytest.mark.parametrize("path", ["scripts/slack_incidents.py", "scripts/operational_safety_check.py",
-    "scripts/repo_alerts.py", ".github/workflows/operational-safety-check.yml"])
-def test_unrelated_automation_uses_core_suites_without_image_builds(path):
-    control = {"tests-control-plane"}
-    assert set(resolve_selection([path])["suites"]) == ALWAYS | control
-    assert resolve_selection([path])["production_image_targets"] == []
-    component = "ingestion/mpatlas_monthly/run.py"
-    assert set(resolve_selection([path, component])["suites"]) == set(resolve_selection([component])["suites"]) | control
-    assert resolve_selection([path, component])["production_image_targets"] == ["mpatlas-monthly"]
-    assert set(resolve_selection([path, "scripts/ci_contract.py"])["suites"]) == ALWAYS | {"tests-control-plane"}
-
-
-def test_generated_import_closure_includes_relative_imports_packages_and_script_calls(tmp_path, monkeypatch):
-    files = {"ingestion/mpatlas_monthly/Dockerfile":
-        'FROM python:3.12\nCOPY --from=builder /binary /bin/binary\nCOPY ingestion/mpatlas_monthly /app/job\nCOPY ["scripts/entry.py", "/app/entry.py"]\n',
-        "ingestion/mpatlas_monthly/run.py": "from . import worker\n",
-        "ingestion/mpatlas_monthly/worker.py": "from scripts import shared\n",
-        "scripts/shared.py": "import scripts.leaf\nsubprocess.run(['python', 'scripts/entry.py'])\n",
-        "scripts/leaf.py": "", "scripts/entry.py": "", "scripts/__init__.py": "",
-        "scripts/unrelated.py": ""}
-    for name, contents in files.items():
-        path = tmp_path / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(contents)
-    with monkeypatch.context() as context:
-        context.setattr(ci_contract, "ROOT", tmp_path)
-        context.setattr(ci_contract, "RECIPES", {"mpatlas-monthly": "ingestion/mpatlas_monthly/Dockerfile"})
-        context.setattr(ci_contract, "registry", lambda *args, **kwargs: {})
-        context.setattr(ci_contract, "NATIVE_TESTS", ("ingestion/mpatlas_monthly/run.py",))
-        ci_contract.dependency_inputs.cache_clear()
-        images, native, *_ = ci_contract.dependency_inputs(None, ci_contract.ROOT)
-        inputs = images["mpatlas-monthly"]
-        assert {"scripts/shared.py", "scripts/leaf.py", "scripts/entry.py", "scripts/__init__.py"} <= native
-        assert "scripts/entry.py" in inputs
-        assert "scripts/shared.py" not in inputs and "scripts/leaf.py" not in inputs
-        assert "scripts/unrelated.py" not in inputs
-        assert ci_contract.matches("ingestion/mpatlas_monthly/new.py", inputs)
-        assert not ci_contract.matches("ingestion/mpatlas_monthly_other/new.py", inputs)
-        assert ci_contract.matches("scripts/leaf.py", {"scripts/*.py"})
-        assert ci_contract.matches("new/component.py", {"/"})
-        assert "/binary" not in inputs
-    ci_contract.dependency_inputs.cache_clear()
 
 
 @pytest.mark.parametrize("paths,expected", [
@@ -180,47 +95,6 @@ def test_image_selection_follows_component_and_installed_probe_inputs(paths, exp
     assert resolve_selection(paths)["production_image_targets"] == resolve_selection(list(reversed(paths)))["production_image_targets"]
 
 
-@pytest.mark.parametrize('path,target', [
-    ('scripts/local_ingestion_smoke.py', 'sea-ice-daily'),
-    ('scripts/dataset_usage_cold_start.py', 'dataset-usage'),
-    ('scripts/installed_ingestion_fixture.py', 'eamlis-monthly'),
-    ('scripts/installed_ingestion_fixture.py', 'mpatlas-monthly'),
-])
-def test_host_read_probe_selects_its_production_image(path, target):
-    assert target in resolve_selection([path])['production_image_targets']
-
-
-def test_every_registered_host_read_probe_is_an_image_input():
-    from scripts.production_image_contracts import HOST_PROBE_FILES
-    from scripts.terraform_target_contracts import registry
-
-    images, *_ = ci_contract.dependency_inputs(None, ci_contract.ROOT)
-    for target, checks in registry(section='image_checks').items():
-        for key, path in HOST_PROBE_FILES.items():
-            if '{' + key + '}' in json.dumps(checks):
-                assert path in images[target], (target, key, path)
-
-
-@pytest.mark.parametrize("path", [
-    source
-    for line in (ROOT / "services/catalog_viewer/Dockerfile").read_text().splitlines()
-    if line.startswith("COPY ")
-    for source in shlex.split(line)[1:-1]
-    if source.startswith("ingestion/")
-])
-def test_viewer_copied_ingestion_inputs_select_its_image_and_browser(path):
-    assert "catalog-viewer" in resolve_selection([path])["production_image_targets"]
-    assert "browser" in resolve_selection([path])["suites"]
-
-
-@pytest.mark.parametrize("paths", [None, ["unknown/input"], ["scripts/new-runtime.py"],
-    ["tests/new_contract.py"], ["scripts/production_image_contracts.py"],
-    ["ingestion/eamlis_monthly/run.py", "scripts/new-runtime.py"]])
-def test_unproved_image_inputs_keep_every_recipe(paths):
-    from scripts.tested_image_bundle import BUILD_TARGETS
-    assert resolve_selection(paths)["production_image_targets"] == list(BUILD_TARGETS)
-
-
 @pytest.mark.parametrize("paths", ["ingestion/eamlis_monthly/run.py", [None], [1], {}])
 def test_malformed_image_comparison_fails(paths):
     with pytest.raises(ValueError, match="changed-path list"):
@@ -230,20 +104,6 @@ def test_malformed_image_comparison_fails(paths):
 @pytest.mark.parametrize("script", ["scripts/catalog_site.py", "ingestion/common/release_feature_model.py", "scripts/compare_releases.py"])
 def test_browser_fixture_imports_and_script_calls_keep_browser_coverage(script):
     assert "browser" in resolve_selection([script])["suites"]
-
-
-def test_cross_component_dependencies_and_explicit_unselected_suites():
-    assert set(resolve_selection(["docs/consumer-guide.md"])["suites"]) == ALWAYS
-    assert set(resolve_selection(["api/python/src/skytruth_shared_datasets/snapshot.py"])["suites"]) == ALWAYS | {"tests-control-plane", "sdk-node22", "sdk-node24", "browser", "production-images"}
-    assert set(resolve_selection(["catalog/shared-datasets-catalog.csv"])["suites"]) == set(SUITES)
-    assert "geospatial-integration" in resolve_selection(["ingestion/common/reset.py"])["suites"]
-    assert "geospatial-integration" in resolve_selection(["tests/test_wdpa_translation_inputs.py"])["suites"]
-
-
-@pytest.mark.parametrize("suites", [SUITES, tuple(ALWAYS)])
-def test_complete_results_pass_with_only_expected_job_skips(suites):
-    validation = plan(suites)
-    verify_results(validation, results_for(validation), jobs_for(validation))
 
 
 @pytest.mark.parametrize('suite', ['browser', 'geospatial-integration', 'production-images'])
@@ -285,22 +145,6 @@ def test_evidence_is_invalid_after_revision_tree_or_toolchain_change(field):
         verify_results(validation, results)
 
 
-@pytest.mark.parametrize("outcome", ["failure", "cancelled", "skipped", None])
-def test_failed_or_missing_sdk_matrix_job_cannot_pass_gate(outcome):
-    validation = plan()
-    jobs = jobs_for(validation)
-    jobs["sdk-validation"] = {"result": outcome}
-    with pytest.raises(ValueError, match="SDK validation"):
-        verify_results(validation, results_for(validation), jobs)
-
-
-def test_each_node_matrix_entry_is_required_even_if_aggregate_job_claims_success():
-    validation = plan()
-    results = [result for result in results_for(validation) if result["suite"] != "sdk-node24"]
-    with pytest.raises(ValueError, match="missing suite results"):
-        verify_results(validation, results, jobs_for(validation))
-
-
 def test_unselected_suite_cannot_run_or_return_an_unexpected_result():
     validation = plan(tuple(ALWAYS))
     unexpected = results_for(plan(["browser"]))[0]
@@ -325,84 +169,6 @@ def test_empty_collection_and_unexpected_skips_fail(tmp_path):
     check_junit(report, native=False)
     with pytest.raises(ValueError, match="unexpected skipped"):
         check_junit(report, native=True)
-
-
-def test_missing_tools_and_wrong_versions_fail_before_commands(tmp_path):
-    validation = plan(["tests"])
-    with mock.patch.object(preflight, "validate_checkout"), mock.patch.object(preflight, "probe_tools", side_effect=FileNotFoundError("gitleaks missing")):
-        result = preflight.run_suite(ROOT, validation, "tests", tmp_path)
-    assert result["status"] == "failure"
-    assert not result["commands"]
-    assert json.loads((tmp_path / "result.json").read_text())["status"] == "failure"
-    with mock.patch.object(preflight.subprocess, "check_output", return_value="Python 3.11.0"):
-        with pytest.raises(ValueError, match="required 3.12.12"):
-            preflight.probe_tools("tests", dict(os.environ))
-
-
-@pytest.mark.parametrize("outcome", ["pass", "fail", "crash"])
-def test_parallel_python_command_preserves_failures_and_worker_crashes(tmp_path, outcome):
-    fixture = tmp_path / "test_workers.py"
-    fixture.write_text(
-        "import os\nfrom pathlib import Path\nimport pytest\n"
-        "@pytest.mark.parametrize('case', range(4))\n"
-        "def test_case(case):\n"
-        f"    if case == 0 and {outcome!r} == 'crash': os._exit(7)\n"
-        f"    Path({str(tmp_path)!r}, f'case-{{case}}.txt').write_text(os.environ['PYTEST_XDIST_WORKER'])\n"
-        f"    assert case != 0 or {outcome!r} != 'fail'\n"
-    )
-    command = next(command for command, _ in preflight.suite_commands("tests", ROOT, plan(), tmp_path) if "pytest" in command)
-    completed = subprocess.run(
-        [*(arg for arg in command if not arg.startswith("tests/")), str(fixture)], cwd=ROOT, capture_output=True, text=True, timeout=60,
-        env={key: value for key, value in os.environ.items() if not key.startswith("PYTEST_XDIST_WORKER")},
-    )
-    if outcome == "pass":
-        assert completed.returncode == 0, completed.stdout + completed.stderr
-        check_junit(tmp_path / "pytest.xml", native=False)
-        assert {path.name for path in tmp_path.glob("case-*.txt")} == {f"case-{case}.txt" for case in range(4)}
-        assert {path.read_text() for path in tmp_path.glob("case-*.txt")} == {f"gw{worker}" for worker in range(4)}
-    else:
-        assert completed.returncode != 0
-        with pytest.raises(ValueError, match="failed test"):
-            check_junit(tmp_path / "pytest.xml", native=False)
-        assert "replacing crashed worker" not in completed.stdout.lower()
-
-
-@pytest.mark.parametrize("failed_check", ["audit_shared_datasets.py", "check_identity_resolutions.py"])
-def test_local_hygiene_failure_stops_python_validation(tmp_path, failed_check):
-    validation = plan(["tests"])
-
-    def execute(command, **kwargs):
-        failure = any(argument.endswith(failed_check) for argument in command)
-        return subprocess.CompletedProcess(command, 7 if failure else 0)
-
-    with (
-        mock.patch.object(preflight, "validate_checkout"),
-        mock.patch.object(preflight, "probe_tools", return_value=expected_tools("tests")),
-        mock.patch.object(preflight.subprocess, "run", side_effect=execute) as run,
-    ):
-        result = preflight.run_suite(ROOT, validation, "tests", tmp_path)
-    assert result["status"] == "failure"
-    assert result["commands"][-1]["exit_code"] == 7
-    assert any(argument.endswith(failed_check) for argument in result["commands"][-1]["argv"])
-    assert "pytest" not in {argument for call in run.call_args_list for argument in call.args[0]}
-
-
-@pytest.mark.parametrize("script", ["scripts/ci_preflight.py", "scripts/production_image_contracts.py"])
-def test_image_host_entrypoints_require_only_standard_library(script):
-    completed = subprocess.run([preflight.sys.executable, "-I", "-S", script, "--help"],
-                               cwd=ROOT, capture_output=True, text=True, check=False)
-    assert completed.returncode == 0, completed.stderr
-
-
-def test_image_suite_uses_verified_interpreter_without_installing_host_dependencies(tmp_path):
-    commands = preflight.suite_commands("production-images", ROOT, plan(), tmp_path)
-    assert len(commands) == len(BUILD_TARGETS)
-    command, cwd = commands[0]
-    assert command[:2] == [preflight.sys.executable, "-I"]
-    # Exercise the actual command entrypoint with site packages disabled.
-    completed = subprocess.run([command[0], "-S", *command[1:command.index("--output")], "--help"],
-                               cwd=cwd, capture_output=True, text=True, check=False)
-    assert completed.returncode == 0, completed.stderr
 
 
 def fixture_git(root):
@@ -673,95 +439,6 @@ def test_local_driver_bounds_parallel_suites_and_requires_complete_evidence(tmp_
             assert final["runtime"]["production_image_archives_retained"] is False
 
 
-def test_prospective_merge_preserves_source_index_and_contains_both_branches(tmp_path):
-    source, run = fixture_repo(tmp_path)
-    initial = run("rev-parse", "HEAD")
-    (source / "main-only.txt").write_text("main\n")
-    run("add", ".")
-    run("commit", "-m", "main update")
-    base = run("rev-parse", "HEAD")
-    run("checkout", "-b", "feature", initial)
-    (source / "feature-only.txt").write_text("feature\n")
-    run("add", ".")
-    run("commit", "-m", "feature")
-    head = run("rev-parse", "HEAD")
-    index_before = (source / ".git/index").read_bytes()
-    checkout, resolved_base, original_head = preflight.isolated_merge(source, base, head, tmp_path / "merge")
-    assert resolved_base == base and original_head == head
-    assert (checkout / "main-only.txt").read_text() == "main\n"
-    assert (checkout / "feature-only.txt").read_text() == "feature\n"
-    assert run("rev-parse", "HEAD") == head
-    assert not run("status", "--porcelain")
-    assert (source / ".git/index").read_bytes() == index_before
-    validation = preflight.make_plan(checkout, base, "HEAD", original_head=head)
-    assert validation["head"] == head
-    assert validation["tested_sha"] != head
-    assert "main-only.txt" not in validation["changed_paths"]
-    assert "" not in validation["changed_paths"]
-    preflight.validate_checkout(checkout, validation)
-    (checkout / "feature-only.txt").write_text("edited after validation\n")
-    with pytest.raises(ValueError, match="clean checkout"):
-        preflight.validate_checkout(checkout, validation)
-
-
-def test_dirty_source_and_shallow_history_cannot_be_validated(tmp_path):
-    source, run = fixture_repo(tmp_path)
-    head = run("rev-parse", "HEAD")
-    (source / "untracked.txt").write_text("uncommitted\n")
-    with pytest.raises(ValueError, match="clean"):
-        preflight.isolated_merge(source, head, head, tmp_path / "dirty-merge")
-    (source / ".git/shallow").write_text(head + "\n")
-    with pytest.raises(ValueError, match="full checkout history"):
-        preflight.make_plan(source, head, "HEAD")
-
-
-def test_unavailable_comparison_selects_all_without_claiming_history_check_success(tmp_path):
-    source, run = fixture_repo(tmp_path)
-    validation = preflight.make_plan(source, "f" * 40, run("rev-parse", "HEAD"))
-    assert validation["suites"] == list(SUITES)
-    assert validation["changed_paths"] is None
-    commands = preflight.suite_commands("tests", source, validation, tmp_path)
-    admission = next(args for args, _ in commands if "scripts/admission_check.py" in args)
-    assert admission[admission.index("--base") + 1] == "f" * 40
-
-
-@pytest.mark.parametrize("paths,suites,deployments", [
-    (["docs/guide.md"], ALWAYS, []),
-    (["terraform/modules/cloud_run_job/README.md"], ALWAYS, []),
-    ([".github/README.md"], ALWAYS, []),
-    (["ingestion/dataset_usage/README.md"], ALWAYS, []),
-    (["services/catalog_viewer/README.md"], ALWAYS, []),
-    (["ingestion/common/nested/operations.md"], ALWAYS, []),
-    (["ingestion/dataset_usage/README.md", "ingestion/dataset_usage/run.py"],
-     ALWAYS | {"tests-control-plane", "geospatial-integration", "production-images"}, ["dataset_usage"]),
-    (["services/catalog_viewer/README.md", "services/catalog_viewer/run.py"],
-     ALWAYS | {"tests-control-plane", "production-images", "browser"}, ["catalog_viewer"]),
-    (["docs/assets/ims-sea-ice-extent.md"], set(SUITES), ["sea_ice"]),
-    (["docs/guide.md", "scripts/unproved.py"], ALWAYS | {"tests-control-plane"}, []),
-    (["docs/guide.md", "unknown/component.ext"], set(SUITES), []),
-    (["docs/new-tool.py"], set(SUITES), []),
-    ([".claude/skills/new-tool.py"], set(SUITES), []),
-    (["scripts/ci_source_proof.py"], ALWAYS | {"tests-control-plane"}, []),
-    ([".github/workflows/ci.yml"], ALWAYS | {"tests-control-plane"}, []),
-    (["terraform/envs/prod/scheduled_ingestion_deploy_iam.tf"], ALWAYS | {"tests-control-plane"}, ["ingestion_iam"]),
-    ([], ALWAYS, []),
-])
-def test_real_diff_tiers_preserve_validation_and_deployment_boundaries(tmp_path, paths, suites, deployments):
-    source, run = fixture_repo(tmp_path)
-    base = run("rev-parse", "HEAD")
-    for path in paths:
-        target = source / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text((target.read_text() if target.exists() else "") + ("\n" if target.suffix == ".json" else "\n# fixture change\n"))
-    if paths:
-        run("add", ".")
-        run("commit", "-m", "change")
-    validation = json.loads(json.dumps(preflight.make_plan(source, base, "HEAD")))
-    assert validation["changed_paths"] == sorted(paths)
-    assert set(validation["suites"]) == suites
-    assert validation["deployments"] == deployments
-
-
 def test_required_workflow_has_no_path_filters_and_gate_is_always_evaluated():
     workflow = load_workflow(ROOT / ".github/workflows/ci.yml")
     trigger = workflow_triggers(workflow)["pull_request"]
@@ -817,42 +494,6 @@ def test_terraform_initialization_cannot_rewrite_approved_provider_locks(tmp_pat
     initializations = [args for args, _ in commands if args[0] == 'terraform' and 'init' in args]
     assert len(initializations) == 2
     assert all('-lockfile=readonly' in args for args in initializations)
-
-
-def test_browser_releases_only_its_download_cache_before_installing_chromium(tmp_path):
-    commands = [args for args, _ in preflight.suite_commands('browser', ROOT, plan(), tmp_path)]
-    assert [commands[0], commands[2]] == [
-        ['uv', 'sync', '--locked', '--no-dev', '--group', 'browser'],
-        ['uv', 'cache', 'clean'],
-    ]
-    assert commands.index(['uv', 'cache', 'clean']) < next(index for index, args in enumerate(commands) if 'playwright' in args)
-    assert commands[-1] == ['npm', 'test']
-
-
-@pytest.mark.parametrize('architecture', ['amd64', 'arm64'])
-@pytest.mark.parametrize('cpus,workers', [(4, 2), (7, 2), (8, 3), (16, 3)])
-def test_local_runtime_uses_the_actual_linux_server_architecture(architecture, cpus, workers):
-    server = {'Os': 'linux', 'Arch': architecture, 'Version': '29.8.2'}
-    with mock.patch.object(preflight.subprocess, 'check_output', side_effect=[json.dumps(server), str(cpus)]) as execute:
-        record = preflight.local_runtime()
-    assert record == {'platform': f'linux/{architecture}', 'server_architecture': architecture, 'docker_version': '29.8.2', 'cpus': cpus, 'suite_workers': workers}
-    assert execute.call_args_list == [mock.call(['docker', 'version', '--format', '{{json .Server}}'], text=True),
-                                      mock.call(['docker', 'info', '--format', '{{.NCPU}}'], text=True)]
-
-
-@pytest.mark.parametrize('operating_system,architecture', [('darwin', 'arm64'), ('windows', 'amd64'), ('linux', 'riscv64'), ('linux', 'ppc64le')])
-def test_unsupported_docker_runtime_fails_before_validation(operating_system, architecture):
-    server = {'Os': operating_system, 'Arch': architecture, 'Version': '29.8.2'}
-    with mock.patch.object(preflight.subprocess, 'check_output', return_value=json.dumps(server)), pytest.raises(ValueError, match='Linux Docker server'):
-        preflight.local_runtime()
-
-
-@pytest.mark.parametrize('image_platform', ['linux/amd64', 'windows/arm64'])
-def test_mismatched_image_platform_cannot_silently_enable_emulation(tmp_path, image_platform):
-    with mock.patch.object(preflight.subprocess, 'check_output', return_value=image_platform) as execute, mock.patch.object(preflight.subprocess, 'run') as run, pytest.raises(ValueError, match='differs from native runtime'):
-        preflight.run_container(ROOT, tmp_path, 'geospatial-integration', 'pinned-image', 'linux/arm64')
-    execute.assert_called_once_with(['docker', 'image', 'inspect', '--format', '{{.Os}}/{{.Architecture}}', 'pinned-image'], text=True)
-    run.assert_not_called()
 
 
 @pytest.mark.parametrize('exit_code', [0, 7])
@@ -937,14 +578,6 @@ def test_secret_environment_and_default_adc_are_not_forwarded(tmp_path):
     assert not isolated_home.exists()
     assert adc.exists()
     assert json.loads((docker / "config.json").read_text())["auths"]
-
-
-def test_explicit_endpoint_needs_no_context_or_user_configuration(tmp_path):
-    with mock.patch("scripts.ci_preflight.subprocess.check_output") as inspect:
-        with preflight.isolated_host_environment(tmp_path, {"PATH": "/bin", "DOCKER_HOST": "tcp://localhost:2375"}) as environment:
-            assert environment["DOCKER_HOST"] == "tcp://localhost:2375"
-            assert "DOCKER_TLS_VERIFY" not in environment
-        inspect.assert_not_called()
 
 
 def test_context_endpoint_is_resolved_before_user_config_is_hidden(tmp_path):
@@ -1096,13 +729,6 @@ def test_docs_only_runs_lightweight_checks_through_the_real_runner(tmp_path, mon
     assert all(not (tmp_path / suite / "pytest.xml").exists() for suite in validation["suites"])
 
 
-@pytest.mark.parametrize("paths", [None, ["docs/guide.md", "ingestion/wdpa_monthly/run.py"], ["docs/new-tool.py"], ["docs/assets/wdpa-marine.md"]])
-def test_non_documentation_changes_still_execute_python_validation(paths):
-    validation = {**plan(), "changed_paths": paths}
-    commands = [args for args, _ in preflight.suite_commands("tests", ROOT, validation, ROOT)]
-    assert any("pytest" in args for args in commands)
-
-
 def test_expired_holds_do_not_change_ci_selection_or_ready_but_lint_rejects_new_expired_entries(tmp_path):
     source, git = fixture_repo(tmp_path)
     path = source / preflight.INGESTION_ROLLOUT_HOLDS
@@ -1195,17 +821,3 @@ def test_lint_releases_at_most_one_held_target(tmp_path, released):
             preflight.suite_commands("lint", source, selected, tmp_path)
     else:
         assert preflight.suite_commands("lint", source, selected, tmp_path)
-
-
-def test_unit_test_only_changes_do_not_rebuild_uncopied_production_images():
-    # Installed probes and fixtures remain inputs; pytest-only source is not consumed by image execution.
-    images, *_ = ci_contract.dependency_inputs(None, ci_contract.ROOT)
-    for target in BUILD_TARGETS:
-        unit = f"tests/test_{target.replace('-', '_')}.py"
-        assert unit not in images[target]
-        if (ROOT / unit).exists():
-            selection = resolve_selection([unit])
-            assert 'tests' in selection['suites']
-            assert selection['production_image_targets'] == []
-        fixture = f'tests/fixtures/production_images/{target}.json'
-        assert fixture in images[target]

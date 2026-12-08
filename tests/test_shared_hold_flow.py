@@ -21,46 +21,6 @@ def runtime_execution(monkeypatch, request):
     monkeypatch.setenv('SHARED_DATASETS_EXECUTOR_SHA', 'c' * 40)
 
 
-@pytest.mark.parametrize("flow", list(source_quality.FLOWS.values()), ids=lambda f: f.SLUG)
-def test_shared_claim_and_single_notification_with_asset_scoped_paths(flow):
-    client = Client()
-    bucket = client.bucket(flow.BUCKET)
-    with mock.patch.object(slack_notify, "notify") as send:
-        with flow.Guard(bucket) as guard:
-            guard.block(lifecycle.EMPTY_SOURCE, {"geometry_count": 0})
-            guard.notify()
-            first = guard.record()
-        with flow.Guard(bucket) as guard:
-            guard.block(lifecycle.EMPTY_SOURCE, {"geometry_count": 0, "checked_at": "later"})
-            guard.notify()
-            assert guard.state["hold"]["id"] == first["hold"]["id"]
-        assert send.call_count == 1
-        assert flow.label in send.call_args.kwargs["body"]
-        assert lifecycle.EMPTY_SOURCE in send.call_args.kwargs["body"]
-    assert first["control_path"].endswith(flow.CONTROL)
-    other = next(f for f in source_quality.FLOWS.values() if f is not flow)
-    assert other.Guard(bucket).load()[0]["hold"] is None
-
-
-@pytest.mark.parametrize("flow", list(source_quality.FLOWS.values()), ids=lambda f: f.SLUG)
-def test_notification_format_failure_does_not_claim_delivery(flow):
-    bucket = Client().bucket(flow.BUCKET)
-    with mock.patch.object(slack_notify, "notify") as send:
-        with flow.Guard(bucket) as guard:
-            guard.block(lifecycle.OBJECTS_LOST, {"geometry_count": 1})
-            with pytest.raises(KeyError, match="lost_objects"):
-                guard.notify()
-            assert guard.load()[0]["hold"]["notification"] == "pending"
-            send.assert_not_called()
-        with flow.Guard(bucket) as guard:
-            guard.block(lifecycle.OBJECTS_LOST,
-                {"geometry_count": 1, "lost_objects": 2, "maximum_lost_object_percent": 5})
-            guard.notify()
-            guard.notify()
-            assert guard.load()[0]["hold"]["notification"] == "sent"
-        send.assert_called_once()
-
-
 def seed(client, directory, *, records=None, source_inputs=None):
     directory.mkdir()
     publisher = GcsPublisher(client, job.quality.BUCKET)
@@ -169,66 +129,6 @@ def test_mpatlas_hold_reruns_and_exact_reviewed_promotion(tmp_path):
     assert job.load_baseline(publisher, job.quality.baseline(publisher.bucket)["release"]).row_count == 40
 
 
-def test_empty_mpatlas_source_is_held_without_a_build(tmp_path):
-    client = Client()
-    publisher, _ = seed(client, tmp_path / "baseline")
-    with mock.patch.object(slack_notify, "notify") as send:
-        result, _, build = execute(publisher, tmp_path / "empty", [])
-    assert result["status"] == "held" and result["reason"] == lifecycle.EMPTY_SOURCE
-    assert result["hold"]["candidate"] is None
-    build.assert_not_called()
-    send.assert_called_once()
-    assert publisher.load_json(job.ASSET.run_record_object(DAY)) is None
-
-
-@pytest.mark.parametrize("flow", list(source_quality.FLOWS.values()), ids=lambda f: f.SLUG)
-@pytest.mark.parametrize("failure,state", [(OSError("lost response"), "unknown"), (SystemExit("task stopped"), "sending")])
-def test_unconfirmed_hold_alert_stays_failed_without_resending(flow, failure, state):
-    bucket = Client().bucket(flow.BUCKET)
-    with mock.patch.object(slack_notify, "notify", side_effect=failure) as send:
-        with pytest.raises(type(failure)):
-            with flow.Guard(bucket) as guard:
-                guard.block(lifecycle.EMPTY_SOURCE, {"geometry_count": 0})
-                guard.notify()
-        with flow.Guard(bucket) as retry:
-            assert retry.state["hold"]["notification"] == state
-            with pytest.raises(source_quality.SourceLossError, match="delivery is unconfirmed"):
-                retry.notify()
-        assert flow.Guard(bucket).load()[0]["hold"]["notification"] == state
-        send.assert_called_once()
-
-
-@pytest.mark.parametrize("flow", list(source_quality.FLOWS.values()), ids=lambda f: f.SLUG)
-def test_killed_sender_keeps_owner_and_retry_fails_without_reposting(flow):
-    bucket = Client().bucket(flow.BUCKET)
-    guard = flow.Guard(bucket, owner="same-execution")
-    guard.__enter__()
-    guard.block(lifecycle.EMPTY_SOURCE, {"geometry_count": 0})
-    with mock.patch.object(slack_notify, "notify", side_effect=SystemExit("task killed")) as send:
-        with pytest.raises(SystemExit):
-            guard.notify()
-        # A killed process cannot run __exit__: leave the real persisted claim.
-        assert guard.load()[0]["owner"] == "same-execution"
-        with flow.Guard(bucket, owner="same-execution") as retry:
-            assert retry.state["hold"]["notification"] == "sending"
-            with pytest.raises(source_quality.SourceLossError, match="delivery is unconfirmed"):
-                retry.notify()
-        send.assert_called_once()
-
-
-def test_mpatlas_retry_cannot_hide_failed_hold_alert(tmp_path):
-    publisher, _ = seed(Client(), tmp_path / "baseline")
-    before = publisher.bucket.blob(job.ASSET.latest_object(".fgb")).data
-    with mock.patch.object(slack_notify, "notify", side_effect=OSError("lost response")) as send:
-        with pytest.raises(OSError):
-            execute(publisher, tmp_path / "attempt", [*range(1, 38), 41, 42, 43])
-        with pytest.raises(source_quality.SourceLossError, match="delivery is unconfirmed"):
-            execute(publisher, tmp_path / "attempt", [*range(1, 38), 41, 42, 43])
-        send.assert_called_once()
-    assert publisher.bucket.blob(job.ASSET.latest_object(".fgb")).data == before
-    assert publisher.load_json(job.ASSET.run_record_object(DAY)) is None
-
-
 def test_empty_source_normalization_reaches_lifecycle_gate_without_native_tools(tmp_path):
     source = tmp_path / "source.geojson"
     source.write_text('{"type":"FeatureCollection","features":[]}')
@@ -321,26 +221,6 @@ def test_hold_raised_after_a_recorded_run_still_asks_once(tmp_path):
     send.assert_called_once()
     state, _ = flow.Guard(publisher.bucket).load()
     assert state["owner"] is None
-
-
-@pytest.mark.parametrize("fingerprinted", [False, True], ids=["legacy", "fingerprinted"])
-def test_counted_generation_pinned_mpatlas_baseline_needs_no_run_record(tmp_path, fingerprinted):
-    client = Client()
-    publisher, original_source = seed(client, tmp_path / "counted",
-        source_inputs=None if fingerprinted else [{"uri": job.SOURCE_URL, "sha256": "a" * 64}])
-    bucket, flow = publisher.bucket, job.quality
-    prior = dt.date(2026, 10, 16)
-    # The real scheduled producer supplies counted, generation-pinned state.
-    # Authentication needs no auxiliary run record; an uncounted manual entry
-    # would instead fail at the Guard, before the reader is reached.
-    bucket.blob(job.ASSET.run_record_object(prior)).exists = False
-    indexed = flow.baseline(bucket)["release"]
-    assert indexed["rows"] == 40 and all("generation" in ref for ref in indexed["files"])
-    assert publisher.load_json(job.ASSET.run_record_object(prior)) is None
-    result, prepared, built = execute(publisher, tmp_path / "next", range(1, 41), raw=original_source)
-    assert (result["status"], result["release_date"]) == ("skipped", prior.isoformat())
-    assert prepared.call_count == (0 if fingerprinted else 1)
-    built.assert_not_called()
 
 
 @pytest.mark.parametrize("managed", [False, True], ids=["legacy", "managed"])

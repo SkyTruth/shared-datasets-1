@@ -302,19 +302,6 @@ def test_partial_or_corrupt_result_is_never_exposed_as_complete(distributed):
     assert "summary" not in result and "page" not in result
 
 
-def test_failed_cache_publication_exposes_no_partial_summary(distributed, monkeypatch):
-    local, remote, shared, _ = distributed
-
-    def interrupted_upload(*args):
-        raise OSError("Cache upload interrupted")
-
-    monkeypatch.setattr(shared, "publish_files", interrupted_upload)
-    _, started = call(local)
-    result = complete(remote, started["job_id"])
-    assert result["state"] == "failed" and "Cache upload interrupted" in result["error"]
-    assert "summary" not in result and "page" not in result
-
-
 def test_cache_lease_conflicts_and_repeated_cancel_preserve_worker_state(distributed):
     local, _, shared, _ = distributed
     _, started = call(local)

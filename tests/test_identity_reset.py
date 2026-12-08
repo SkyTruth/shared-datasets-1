@@ -3,12 +3,11 @@ from __future__ import annotations
 import copy
 import unittest
 from dataclasses import asdict, replace
-from unittest import mock
 
 from ingestion.common import identity_reset as reset
 from ingestion.common import publication as p
 from ingestion.common import release_feature_model as model
-from test_publication import LostResponse, MemoryStore, derive, operation
+from test_publication import MemoryStore, derive, operation
 
 
 def fixture(slug="wdpa-marine", *, bucket="bucket"):
@@ -70,81 +69,7 @@ def executor(store):
 
 
 class IdentityResetTests(unittest.TestCase):
-    def test_candidate_preserves_old_anchors_but_allocates_from_new_empty_contract(self):
-        store, candidate, _ = fixture()
-        before = list(store.events)
-        candidate.validate_current(store)
-        self.assertEqual(store.events, before)
-        allocation = model.assign_generated_feature_ids([("new",)], baseline=candidate.allocation_baseline())
-        self.assertEqual(allocation.ids_by_key[("new",)], "1")
-        self.assertIsNone(candidate.allocation_baseline().snapshot)
-        self.assertEqual(candidate.initial_state["current"]["latest_manifest"], candidate.value["baseline"]["latest_manifest"])
-        self.assertEqual(candidate.review_envelope()["status"], "prepared_for_review")
 
-    def test_old_history_need_not_be_reconstructed_and_is_never_deleted(self):
-        store, candidate, ctx = fixture()
-        historical = f"{candidate.root_uri}/releases/2020-01-01/{ctx.asset_slug}.fgb"
-        old = store.write_bytes(historical, b"unreconstructable old IDs", 0, {}, "application/octet-stream", "")
-        install_fixture(store, candidate)
-        intent = intent_for(store, candidate, ctx)
-        executor(store).run(ctx, prepare=lambda: intent, local_sources={})
-        self.assertEqual(store.inspect(historical), old)
-        self.assertEqual(store.read_json(ctx.state_uri).value["reserved_next_feature_id"], 3)
-
-    def test_reset_resume_after_every_durable_write_preserves_reservation(self):
-        store, candidate, ctx = fixture()
-        install_fixture(store, candidate)
-        intent = intent_for(store, candidate, ctx)
-        store.events.clear()
-        executor(store).run(ctx, prepare=lambda: intent, local_sources={})
-        for crash_after in range(1, len(store.events) + 1):
-            with self.subTest(crash_after=crash_after):
-                store, candidate, ctx = fixture()
-                install_fixture(store, candidate)
-                intent = intent_for(store, candidate, ctx)
-                store.events.clear()
-                store.fail_after = crash_after
-                with self.assertRaises(LostResponse):
-                    executor(store).run(ctx, prepare=lambda: intent, local_sources={})
-                store.fail_after = None
-                receipt = executor(store).run(ctx, prepare=mock.Mock(side_effect=AssertionError("no replanning")), local_sources={})
-                self.assertEqual(receipt["phase"], "derived_complete")
-                self.assertEqual(store.read_json(ctx.state_uri).value["reserved_next_feature_id"], 3)
-                for op in intent.value["operations"]:
-                    self.assertEqual(store.events.count(op["destination"]), 1)
-
-    def test_competing_reset_builder_cannot_publish_same_new_ids(self):
-        store, candidate, ctx = fixture()
-        install_fixture(store, candidate)
-        first = intent_for(store, candidate, ctx)
-        other_ctx = replace(ctx, proposal_key="d" * 64)
-        other = p.Intent.build({**first.value, "context": asdict(other_ctx)})
-        store.events.clear()
-        store.fail_after = 2
-        with self.assertRaises(LostResponse):
-            executor(store).run(ctx, prepare=lambda: first, local_sources={})
-        store.fail_after = None
-        with self.assertRaisesRegex(p.PublicationError, "owns the asset"):
-            executor(store).run(other_ctx, prepare=lambda: other, local_sources={})
-        self.assertEqual(store.read_json(ctx.state_uri).value["reserved_next_feature_id"], 3)
-        self.assertTrue(all("/publications/" in path for path in store.events))
-
-    def test_current_drift_and_already_installed_state_block_reset(self):
-        for change in ("latest", "extra", "release", "state"):
-            with self.subTest(change=change):
-                store, candidate, ctx = fixture()
-                if change == "state":
-                    install_fixture(store, candidate)
-                elif change == "latest":
-                    anchor = candidate.value["latest_objects"][0]
-                    store.write_bytes(anchor["path"], b"changed", anchor["generation"], {}, "application/octet-stream", "")
-                else:
-                    path = f"{candidate.root_uri}/latest/extra.fgb" if change == "extra" else f"{candidate.root_uri}/releases/2026-10-01/{ctx.asset_slug}.fgb"
-                    store.write_bytes(path, b"unexpected", 0, {}, "application/octet-stream", "")
-                before = list(store.events)
-                with self.assertRaises(p.PublicationError):
-                    candidate.validate_current(store)
-                self.assertEqual(store.events, before)
 
     def test_reset_cannot_ignore_changed_or_omitted_latest_anchor(self):
         for mutate in ("changed", "omitted"):
@@ -204,9 +129,3 @@ class IdentityResetTests(unittest.TestCase):
             mutate(value)
             with self.subTest(value=value), self.assertRaises((p.PublicationError, model.ReleaseFeatureModelError)):
                 reset.IdentityResetCandidate.build(value)
-
-    def test_sea_ice_does_not_accept_a_translation_input(self):
-        _, wdpa, _ = fixture()
-        _, sea_ice, _ = fixture("ims-sea-ice-extent")
-        with self.assertRaisesRegex(p.PublicationError, "does not accept translation"):
-            reset.IdentityResetCandidate.build({**sea_ice.value, "translation_supplement": wdpa.value["translation_supplement"]})

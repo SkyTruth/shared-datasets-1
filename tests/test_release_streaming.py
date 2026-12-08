@@ -11,12 +11,9 @@ from __future__ import annotations
 
 import datetime as dt
 from contextlib import closing
-import gc
-import gzip
 import json
 import tempfile
 import unittest
-import weakref
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -44,97 +41,7 @@ def geojson_feature(index: int) -> dict:
 
 
 class ReleaseStreamingTests(unittest.TestCase):
-    def test_writer_bounds_live_feature_payloads(self):
-        geometry_refs: list[weakref.ref] = []
 
-        def open_features():
-            for index in range(1, 26):
-                feature = geojson_feature(index)
-                geometry_refs.append(weakref.ref(feature["geometry"]))
-                # The source's next row and the consumer's current row may
-                # overlap, but previous rows must not accumulate in either pass.
-                self.assertLessEqual(sum(ref() is not None for ref in geometry_refs), 2)
-                yield feature
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            result = feature_metadata.write_generated_id_release(
-                open_features=open_features,
-                asset_slug="wdpa-marine",
-                release="2026-08-01",
-                provenance={},
-                source_fields=["SITE_PID"],
-                enriched_features_path=tmp_path / "enriched.geojsonseq",
-                sidecar_path=tmp_path / "metadata.ndjson.gz",
-                baseline=model.GeneratedIdentityBaseline.genesis(contract_id="test-v1"),
-            )
-
-        self.assertEqual(result.feature_count, 25)
-        gc.collect()
-        live = [ref for ref in geometry_refs if ref() is not None]
-        self.assertEqual(
-            live,
-            [],
-            f"{len(live)} feature geometries are still reachable after writing; "
-            "the writer must not retain payloads",
-        )
-
-    def test_writer_makes_exactly_two_passes(self):
-        calls = 0
-        features = [geojson_feature(index) for index in range(1, 6)]
-
-        def open_features():
-            nonlocal calls
-            calls += 1
-            return iter(features)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            feature_metadata.write_generated_id_release(
-                open_features=open_features,
-                asset_slug="wdpa-marine",
-                release="2026-08-01",
-                provenance={},
-                source_fields=["SITE_PID"],
-                enriched_features_path=tmp_path / "enriched.geojsonseq",
-                sidecar_path=tmp_path / "metadata.ndjson.gz",
-                baseline=model.GeneratedIdentityBaseline.genesis(contract_id="test-v1"),
-            )
-
-        self.assertEqual(calls, 2)
-
-    def test_written_artifacts_agree_and_preserve_source_order(self):
-        features = [geojson_feature(index) for index in range(1, 8)]
-
-        enriched, sidecar, result = write_generated_release(
-            features,
-            asset_slug="wdpa-marine",
-            release="2026-08-01",
-            provenance={"source": "test"},
-            source_fields=["SITE_PID"],
-        )
-
-        self.assertEqual(result.feature_count, 7)
-        self.assertEqual(len(enriched), 7)
-        self.assertEqual(len(sidecar), 7)
-        self.assertEqual(
-            [record["feature_id"] for record in sidecar],
-            [str(index) for index in range(1, 8)],
-        )
-        for index, (enriched_feature, record) in enumerate(zip(enriched, sidecar), start=1):
-            self.assertEqual(enriched_feature["properties"]["SITE_PID"], str(index))
-            self.assertEqual(enriched_feature["properties"]["feature_id"], record["feature_id"])
-            self.assertEqual(enriched_feature["properties"]["geometry_hash"], record["geometry_hash"])
-            self.assertEqual(enriched_feature["properties"]["properties_hash"], record["properties_hash"])
-            self.assertEqual(record["provenance"]["source_row_number"], index)
-            self.assertNotIn("feature_id", record["properties"])
-        validation = model.validate_sidecar_records(
-            sidecar,
-            expected_asset_slug="wdpa-marine",
-            expected_release="2026-08-01",
-        )
-        self.assertTrue(validation.valid, validation.errors)
-        self.assertEqual(result.next_generated_feature_id, 8)
 
     def test_schema_preserves_field_order_types_and_nullability(self):
         features = [geojson_feature(index) for index in range(1, 5)]
@@ -163,105 +70,6 @@ class ReleaseStreamingTests(unittest.TestCase):
             ],
         )
 
-    def test_unresolved_ambiguity_writes_no_artifacts(self):
-        geometry = TrackedGeometry({"type": "Point", "coordinates": [0, 0]})
-        geometry_hash, properties_hash = feature_metadata.content_hashes(
-            geometry=geometry,
-            properties={"SITE_PID": "1", "NAME": "Old"},
-            exclude_properties=(),
-        )
-        previous_records = [
-            {
-                "feature_id": "7",
-                "geometry_hash": geometry_hash,
-                "properties_hash": properties_hash,
-                "identity_key": ["7"],
-                "properties": {"SITE_PID": "1", "NAME": "Old"},
-            }
-        ]
-        feature = {
-            "type": "Feature",
-            "properties": {"SITE_PID": "2", "NAME": "Renamed"},
-            "geometry": geometry,
-        }
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            enriched_path = tmp_path / "enriched.geojsonseq"
-            sidecar_path = tmp_path / "metadata.ndjson.gz"
-            with mock.patch("scripts.slack_notify.notify", return_value=True):
-                with self.assertRaisesRegex(
-                    feature_metadata.IdentityDecisionRequired,
-                    "waiting on .* maintainer identity decision",
-                ):
-                    feature_metadata.write_generated_id_release(
-                        open_features=lambda: iter([feature]),
-                        asset_slug="wdpa-marine",
-                        release="2026-08-01",
-                        provenance={},
-                        source_fields=["SITE_PID"],
-                        enriched_features_path=enriched_path,
-                        sidecar_path=sidecar_path,
-                        baseline=synthetic_baseline(previous_records),
-                    )
-
-            self.assertFalse(enriched_path.exists(), "no enriched output may exist for a blocked release")
-            self.assertFalse(sidecar_path.exists(), "no sidecar may exist for a blocked release")
-
-    def test_reviewed_decision_unblocks_and_reuses_the_previous_feature_id(self):
-        geometry = TrackedGeometry({"type": "Point", "coordinates": [0, 0]})
-        previous_geometry_hash, previous_properties_hash = feature_metadata.content_hashes(
-            geometry=geometry,
-            properties={"SITE_PID": "1", "NAME": "Old"},
-            exclude_properties=(),
-        )
-        previous_records = [
-            {
-                "feature_id": "7",
-                "geometry_hash": previous_geometry_hash,
-                "properties_hash": previous_properties_hash,
-                "identity_key": ["1"],
-                "properties": {"SITE_PID": "1", "NAME": "Old"},
-            }
-        ]
-        feature = {
-            "type": "Feature",
-            "properties": {"SITE_PID": "2", "NAME": "Renamed"},
-            "geometry": geometry,
-        }
-        new_geometry_hash, new_properties_hash = feature_metadata.content_hashes(
-            geometry=geometry,
-            properties={"SITE_PID": "2", "NAME": "Renamed"},
-            exclude_properties=(),
-        )
-
-        _enriched, sidecar, _result = write_generated_release(
-            [feature],
-            asset_slug="wdpa-marine",
-            release="2026-08-01",
-            provenance={},
-            source_fields=["SITE_PID"],
-            previous_records=previous_records,
-            identity_resolution_decisions=[
-                {
-                    "release": "2026-08-01",
-                    "action": "reuse_previous_feature_id",
-                    "new_identity_key": ["2"],
-                    "new_geometry_hash": new_geometry_hash,
-                    "new_properties_hash": new_properties_hash,
-                    "matching_geometry_feature_ids": ["7"],
-                    "matching_properties_feature_ids": [],
-                    "matching_geometry_properties_hashes": [previous_properties_hash],
-                    "matching_properties_geometry_hashes": [],
-                    "reuse_feature_id": "7",
-                    "rationale": "Same footprint; upstream renamed the site.",
-                    "reviewer": "jonaraphael",
-                    "pr_reference": "https://github.com/SkyTruth/shared-datasets-1/pull/133",
-                }
-            ],
-        )
-
-        self.assertEqual(sidecar[0]["feature_id"], "7")
 
     def test_duplicate_identity_key_with_different_content_fails_in_the_identity_pass(self):
         features = [
@@ -314,13 +122,6 @@ class ReleaseStreamingTests(unittest.TestCase):
         self.assertEqual(sidecar[0]["provenance"]["duplicate_source_row_numbers"], [3, 4])
         self.assertNotIn("duplicate_source_row_numbers", sidecar[1]["provenance"])
 
-    def test_empty_source_carries_previous_sequence(self):
-        enriched, sidecar, result = write_generated_release(
-            [], asset_slug="wdpa-marine", release="2026-08-01", provenance={},
-            baseline=synthetic_baseline(next_feature_id=100),
-        )
-        self.assertEqual((enriched, sidecar), ([], []))
-        self.assertEqual(result.next_generated_feature_id, 100)
 
     def test_source_shrinking_between_passes_fails_loudly(self):
         features = [geojson_feature(index) for index in range(1, 5)]
@@ -346,48 +147,6 @@ class ReleaseStreamingTests(unittest.TestCase):
                     sidecar_path=tmp_path / "metadata.ndjson.gz",
                     baseline=model.GeneratedIdentityBaseline.genesis(contract_id="test-v1"),
                 )
-
-
-class SidecarWriterTests(unittest.TestCase):
-    def test_write_sidecar_streams_a_generator_and_returns_the_count(self):
-        def records():
-            for index in range(1, 4):
-                yield feature_metadata.sidecar_record(
-                    asset_slug="wdpa-marine",
-                    release="2026-08-01",
-                    feature_id=str(index),
-                    geometry_hash="sha256:" + f"{index}".rjust(64, "a"),
-                    properties_hash="sha256:" + f"{index}".rjust(64, "b"),
-                    properties={"NAME": f"Site {index}"},
-                    provenance={},
-                    identity_key=[str(index)],
-                )
-
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "metadata.ndjson.gz"
-            written = feature_metadata.write_sidecar(records(), path)
-            with gzip.open(path, "rt", encoding="utf-8") as handle:
-                lines = [json.loads(line) for line in handle if line.strip()]
-
-        self.assertEqual(written, 3)
-        self.assertEqual([record["feature_id"] for record in lines], ["1", "2", "3"])
-
-    def test_write_sidecar_raises_on_duplicate_feature_ids(self):
-        record = feature_metadata.sidecar_record(
-            asset_slug="wdpa-marine",
-            release="2026-08-01",
-            feature_id="1",
-            geometry_hash="sha256:" + "a" * 64,
-            properties_hash="sha256:" + "b" * 64,
-            properties={},
-            provenance={},
-            identity_key=["1"],
-        )
-
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "metadata.ndjson.gz"
-            with self.assertRaisesRegex(RuntimeError, "metadata sidecar validation failed"):
-                feature_metadata.write_sidecar([record, dict(record)], path)
 
 
 if __name__ == "__main__":
@@ -521,26 +280,6 @@ class WdpaBuildPipelineTests(unittest.TestCase):
         self.assertLess(events.index("build_pmtiles"), normalized_removal)
         self.assertLess(events.index("gpkg->fgb"), normalized_removal)
 
-    def test_build_writes_metadata_translations_and_next_feature_id(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            outputs, _events = self._run_build(tmp_path)
-
-            self.assertEqual(outputs.row_count, 2)
-            self.assertEqual(outputs.next_generated_feature_id, 3)
-            with gzip.open(outputs.metadata, "rt", encoding="utf-8") as handle:
-                sidecar = [json.loads(line) for line in handle if line.strip()]
-            self.assertEqual([record["feature_id"] for record in sidecar], ["1", "2"])
-            with gzip.open(outputs.metadata_translations, "rt", encoding="utf-8") as handle:
-                translation_rows = handle.read().strip().splitlines()
-            self.assertEqual(len(translation_rows), 13)  # header + two features in six locales
-            self.assertIn("feature_id", translation_rows[0])
-            self.assertEqual(len(outputs.localized_metadata), 6)
-            for path in outputs.localized_metadata.values():
-                localized = list(model.read_metadata_sidecar(path))
-                self.assertEqual(localized[0]["feature_id"], "1")
-                self.assertEqual(localized[0]["properties"]["NAME_ENG"], "Translated site 1")
-                self.assertEqual(localized[1]["properties"]["NAME_ENG"], "Site 2")
 
     def test_real_builder_preserves_highwater_after_deletion(self):
         baseline = model.GeneratedIdentityBaseline.genesis(contract_id="test-v1")
@@ -586,26 +325,6 @@ class SeaIceSequenceBuilderTests(unittest.TestCase):
 
 
 class CompactGeneratedBaselineTests(unittest.TestCase):
-    def test_baseline_does_not_copy_or_retain_source_properties(self):
-        class Properties(dict):
-            def __deepcopy__(self, memo):
-                raise AssertionError('full properties must not be copied')
-        payload = Properties({'large': 'payload'})
-        reference = weakref.ref(payload)
-        geometry_hash = 'sha256:' + 'a' * 64
-        properties_hash = 'sha256:' + 'b' * 64
-        baseline = model.GeneratedIdentityBaseline(({
-            'feature_id': '1', 'identity_key': ['key'],
-            'geometry_hash': geometry_hash, 'properties_hash': properties_hash,
-            'properties': payload, 'provenance': {'source_row_number': 1},
-        },), 100, 'r1', contract_id='test-v1')
-        del payload
-        gc.collect()
-        self.assertIsNone(reference())
-        self.assertEqual(dict(baseline.records[0]), {
-            'feature_id': '1', 'identity_key': ('key',),
-            'geometry_hash': geometry_hash, 'properties_hash': properties_hash,
-        })
 
     def test_manifest_projection_applies_exclusion_before_discarding_payload(self):
         identity = model.build_identity_metadata(

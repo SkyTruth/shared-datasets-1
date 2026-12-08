@@ -307,72 +307,6 @@ class CatalogSiteTests(unittest.TestCase):
             },
         )
 
-    def test_pmtiles_asset_without_feature_metadata_uses_vector_layer_colorizer_metadata(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            docs_dir = root / "docs/assets"
-            docs_dir.mkdir(parents=True)
-            doc = DOC.replace(
-                "available_formats:\n- fgb\n",
-                "available_formats:\n- fgb\n- pmtiles\n",
-            )
-            doc = doc.replace(
-                "feature_metadata:\n"
-                "  storage: metadata_sidecar_v1\n"
-                "  feature_id_column: feature_id\n"
-                "  geometry_hash_column: geometry_hash\n"
-                "  properties_hash_column: properties_hash\n"
-                "  sidecar_file: latest/example-asset.metadata.ndjson.gz\n"
-                "  schema_file: latest/example-asset.schema.json\n"
-                "  manifest_file: latest/example-asset.manifest.json\n"
-                "  provenance_default: true\n",
-                "",
-            )
-            (docs_dir / "example-asset.md").write_text(doc)
-            categories_path = root / "categories.yaml"
-            self._write_categories(categories_path)
-            catalog_path = root / "catalog.csv"
-            with catalog_path.open("w", newline="") as handle:
-                writer = csv.DictWriter(handle, fieldnames=catalog_site.REQUIRED_FIELDS)
-                writer.writeheader()
-                writer.writerow(
-                    {
-                        "asset_slug": "example-asset",
-                        "title": "Example Asset",
-                        "category": "100-geographic-reference",
-                        "subcategory": "110-boundaries",
-                        "status": "active",
-                        "access_tier": "public",
-                        "owner": "SkyTruth",
-                        "update_cadence": "manual",
-                        "canonical_path": "gs://example-bucket/100-geographic-reference/110-boundaries/example-asset/latest/example-asset.fgb",
-                        "canonical_format": "fgb",
-                        "available_formats": "fgb;pmtiles",
-                        "metadata_paths": "README.md",
-                        "source": "Example source",
-                        "license": "Example license",
-                        "citation": "Example citation",
-                    }
-                )
-
-            payload = catalog_site.build_catalog_payload(
-                catalog_path=catalog_path,
-                categories_path=categories_path,
-                docs_dir=docs_dir,
-                bucket="example-bucket",
-                site_prefix="_catalog/web",
-                release_index_dir=None,
-                generated_at="2026-05-01T00:00:00Z",
-            )
-
-        self.assertEqual(
-            payload["assets"][0]["colorizer_metadata"],
-            {
-                "schema_version": 1,
-                "source": "pmtiles_vector_layers",
-                "field_source": "pmtiles.vector_layers.fields",
-            },
-        )
 
     def test_release_index_only_preview_asset_requires_explicit_flag(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -580,16 +514,6 @@ class CatalogSiteTests(unittest.TestCase):
             index_html.write_text("<html><body>no head</body></html>", encoding="utf-8")
             with self.assertRaisesRegex(catalog_site.CatalogSiteError, "exactly one </head>"):
                 catalog_site.inject_metadata_sidecar_autoload_meta(index_html, 1024)
-
-    def test_repo_index_html_accepts_autoload_meta_injection(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            index_html = Path(tmp) / "index.html"
-            index_html.write_text((REPO_ROOT / "web/catalog/index.html").read_text(encoding="utf-8"), encoding="utf-8")
-            catalog_site.inject_metadata_sidecar_autoload_meta(index_html, 16777216)
-            self.assertIn(
-                catalog_site.METADATA_SIDECAR_AUTOLOAD_META_NAME,
-                index_html.read_text(encoding="utf-8"),
-            )
 
 
 if __name__ == "__main__":

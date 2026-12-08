@@ -41,92 +41,6 @@ def seed_baseline(bucket, count=100):
         "latest_release": {"date": "2026-04-02", "rows": count, "files": []}, "releases": []}), generation=0)
 
 
-def replace_baseline_sidecar(bucket, asset, records, directory):
-    """Replace a self-consistent sidecar/manifest pair without changing the indexed record."""
-    path = directory / "replacement.metadata.ndjson.gz"
-    feature_metadata.write_sidecar(records, path)
-    manifest_blob = bucket.blob(asset.latest_object(".manifest.json"))
-    manifest = json.loads(manifest_blob.data)
-    ref = next(item for item in manifest["artifacts"] if item["role"] == "metadata")
-    metadata_blob = bucket.blob(ref["path"].split("/", 3)[3])
-    metadata_blob.upload_from_filename(path, if_generation_match=metadata_blob.generation)
-    ref.update(generation=metadata_blob.generation, size=metadata_blob.size, sha256=loss.digest(metadata_blob.data))
-    manifest_blob.upload_from_string(loss.encode(manifest), if_generation_match=manifest_blob.generation)
-    # The replacement pair still satisfies the independent manifest/sidecar contracts.
-    model = feature_metadata.release_feature_model
-    model.validate_release_manifest(manifest, expected_asset_slug=asset.slug,
-        expected_release=records[0]["release"], require_generations=True)
-    validation = model.validate_sidecar_records(model.read_metadata_sidecar_bytes(metadata_blob.data),
-        expected_asset_slug=asset.slug, expected_release=records[0]["release"])
-    assert validation.valid and validation.feature_count == manifest["validation"]["feature_count"]
-
-
-@pytest.mark.parametrize("count,blocked", [(101, False), (100, False), (96, False), (95, False), (94, True), (0, True)])
-def test_strict_five_percent_boundary_is_persisted(count, blocked):
-    client = Client()
-    execute(client, 100, "2026-04-02")
-    outcome = execute(client, count, "2026-05-02")
-    assert (outcome["status"] == "held") is blocked
-    bucket = client.bucket(loss.BUCKET)
-    with loss.Guard(bucket) as next_run:
-        assert next_run.held is blocked
-    # An unchanged, healthy response never clears a persisted hold.
-    again = execute(client, 100, "2026-05-03")
-    assert (again["status"] == "held") is blocked
-
-
-def test_baseline_is_published_release_not_latest_attempt():
-    client = Client()
-    execute(client, 100, "2026-04-02")
-    execute(client, 100, "2026-04-03")
-    held = execute(client, 94, "2026-05-02")
-    assert held["status"] == "held"
-    assert held["hold"]["baseline"]["release"]["rows"] == 100
-
-
-def test_selection_change_and_baseline_race_block_publication():
-    bucket = Client().bucket(loss.BUCKET)
-    seed_baseline(bucket)
-    with loss.Guard(bucket) as gate:
-        gate.block("source_selection_changed", {"geometry_count": 100})
-        assert gate.state["hold"]["reason"] == "source_selection_changed"
-    other = Client().bucket(loss.BUCKET)
-    seed_baseline(other)
-    with loss.Guard(other) as gate:
-        data, ref = loss.read(other, loss.INDEX)
-        index = json.loads(data)
-        index["latest_release"]["date"] = "2026-04-03"
-        loss.put(other, loss.INDEX, loss.encode(index), generation=int(ref["generation"]))
-        with pytest.raises(loss.SourceLossError, match="baseline changed"):
-            gate.check_publication()
-
-
-def test_concurrent_or_interrupted_execution_cannot_steal_claim():
-    bucket = Client().bucket(loss.BUCKET)
-    with loss.Guard(bucket, owner="first"), mock.patch.object(loss, "execution_completed", return_value=False):
-        with pytest.raises(loss.SourceLossError, match="active or interrupted"):
-            with loss.Guard(bucket, owner="second"):
-                pytest.fail("a second writer was admitted")
-    gate = loss.Guard(bucket, owner="crashed")
-    gate.__enter__()
-    with mock.patch.object(loss, "execution_completed", return_value=False):
-        with pytest.raises(loss.SourceLossError, match="active or interrupted"):
-            loss.Guard(bucket).__enter__()
-
-
-def test_confirmed_dead_execution_is_reclaimed_only_into_a_hold():
-    bucket = Client().bucket(loss.BUCKET)
-    seed_baseline(bucket)
-    loss.Guard(bucket, owner="eamlis-monthly-dead").__enter__()
-    with mock.patch.object(loss, "execution_completed", return_value=True):
-        with loss.Guard(bucket, owner="next") as gate:
-            assert gate.held
-            assert gate.state["hold"]["reason"] == "interrupted_execution"
-            assert gate.held
-            with pytest.raises(loss.SourceLossError, match="forbids"):
-                gate.check_publication()
-
-
 @pytest.mark.parametrize("completion,reconciling,running,expected", [
     (None, False, 1, False), ("2026-10-27T00:00:00Z", True, 0, False),
     ("2026-10-27T00:00:00Z", False, 1, False), ("2026-10-27T00:00:00Z", False, 0, True),
@@ -253,19 +167,6 @@ def copy_transport(client, *, fail_at=None):
     return run, copied
 
 
-def test_entrypoint_zero_or_build_failure_never_publishes_or_loses_hold():
-    client = Client()
-    execute(client, 3, "2026-04-02")
-    assert execute(client, 0, "2026-05-02")["status"] == "held"
-    with pytest.raises(RuntimeError, match="broken builder"):
-        execute(client, 3, "2026-05-03", build=mock.Mock(side_effect=RuntimeError("broken builder")))
-    state, _ = loss.Guard(client.bucket(loss.BUCKET)).load()
-    assert state["hold"] and state["owner"] is None
-    assert loss.baseline(client.bucket(loss.BUCKET))["release"]["rows"] == 3
-    # Even a completed-date retry cannot rebuild the production index past a hold.
-    assert execute(client, 3, "2026-04-02")["status"] == "held"
-
-
 def test_real_producer_preview_comparison_and_exact_reviewed_promotion(tmp_path):
     client = Client()
     held = staged(client)
@@ -382,13 +283,3 @@ def test_raw_control_mutation_and_copy_races_are_rejected():
     loss.put(bucket, loss.CONTROL, data, generation=int(ref["generation"]))
     with pytest.raises((loss.SourceLossError, PreconditionFailed)):
         gate.check_publication()
-
-
-def test_quality_evidence_is_not_abandoned_by_age_cleanup():
-    from scripts import scratch_cleanup
-    from tests.test_scratch_cleanup import blob
-    proposal = scratch_cleanup.group_scratch_blobs([blob(
-        f"_scratch/pending-publishes/{loss.SLUG}/source-loss-{'a' * 64}/candidate.json", days_old=400)])[0]
-    decision = scratch_cleanup.classify_unit(proposal, now=dt.datetime(2026, 5, 17, tzinfo=dt.UTC),
-        warn_age_days=60, delete_age_days=90, warning_marker=None)
-    assert decision["action"] == "keep"

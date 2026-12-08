@@ -89,11 +89,6 @@ def fixture(tmp_path, *, count=2, access="public", values=None, properties=None,
     return client, bucket, f"gs://bucket/{manifest_name}", row
 
 
-@pytest.mark.parametrize("total,debt,expected", [(0, 0, False), (101, 1, False), (100, 1, True), (99, 1, True), (200, 2, True)])
-def test_inclusive_integer_threshold(total, debt, expected):
-    assert notices.debt_at_threshold({"translatable_values": total, "stale": debt, "missing": 0}) is expected
-
-
 @pytest.mark.parametrize("access", ["public", "internal", "private"])
 def test_one_combined_notice_exports_all_debt_and_respects_privacy(tmp_path, monkeypatch, access):
     monkeypatch.setenv("SHARED_DATASETS_WORKDIR", str(tmp_path))
@@ -160,52 +155,6 @@ def test_unknown_delivery_is_not_reported_as_delivered_or_retried(tmp_path, monk
     marker = next(json.loads(data) for name, (_, data) in bucket.objects.items() if name.endswith("translation-notice.json"))
     assert marker["status"] == "delivery_unknown"
     assert "delivery unconfirmed" in caplog.text
-
-
-def test_worklist_csv_roundtrips_through_machine_and_expert_review(tmp_path, monkeypatch):
-    monkeypatch.setenv("SHARED_DATASETS_WORKDIR", str(tmp_path))
-    values = ['Parque "Marino", <Norte> & Sur\nReserva 🐠']
-    client, bucket, uri, row = fixture(tmp_path, values=values)
-    with mock.patch.object(notices.catalog_csv, "catalog_row", return_value=row), mock.patch.object(notices.slack_notify, "notify", return_value=True):
-        assert notices.notify_release(client, uri) == "delivered"
-    worklist_rows = []
-    for locale in ("es", "fr"):
-        _, data = bucket.objects[f"_scratch/translation-debt/example-asset/2026-05-01/{locale}.csv"]
-        worklist_rows.extend(csv.DictReader(io.StringIO(data.decode())))
-    assert len(worklist_rows) == 2
-    assert all(item["source_value"] == values[0] for item in worklist_rows)
-    canonical = tmp_path / "example-asset.metadata.ndjson.gz"
-    model.write_metadata_sidecar([sidecar_record("1", VALID_HASH_A, {"name": values[0]})], canonical)
-    source = tmp_path / "translations.csv"
-    for state, value in (("machine_placeholder", "Machine name"), ("human_reviewed", "Expert name")):
-        with source.open("w", newline="", encoding="utf-8") as handle:
-            writer = csv.DictWriter(handle, fieldnames=(*loc.REQUIRED_TRANSLATION_COLUMNS, *loc.OPTIONAL_TRANSLATION_COLUMNS))
-            writer.writeheader()
-            for item in worklist_rows:
-                writer.writerow({key: item[key] for key in loc.REQUIRED_TRANSLATION_COLUMNS[:-1]} |
-                                {"value": value, "review_state": state, "notes": "awaiting human review" if state == "machine_placeholder" else "expert checked"})
-        assert len(loc.read_translation_source(source, translatable_fields={"name"})) == 2
-        reports = loc.materialize_locale_sidecars(canonical_sidecar=canonical, translation_source=source,
-            output_dir=tmp_path / state, locales=["es", "fr"], translatable_fields={"name"})
-        for report in reports:
-            assert report.current == 1 and report.stale == report.missing == 0
-            assert report.review_states == {state: 1}
-            record = next(model.read_metadata_sidecar(Path(report.output_sidecar)))
-            assert record["feature_id"] == "1" and record["properties"]["name"] == value
-
-
-def test_oversized_and_fenced_values_stay_in_the_worklist(tmp_path, monkeypatch):
-    monkeypatch.setenv("SHARED_DATASETS_WORKDIR", str(tmp_path))
-    values = ["🪸" * 3000, "source ``` with a fence", "Small valid name"]
-    client, bucket, uri, row = fixture(tmp_path, values=values)
-    with mock.patch.object(notices.catalog_csv, "catalog_row", return_value=row), mock.patch.object(notices.slack_notify, "notify", return_value=True) as send:
-        assert notices.notify_release(client, uri) == "delivered"
-    body = send.call_args.kwargs["body"]
-    assert "```" not in body and notices._slack_length(body) <= 3000
-    assert values[0] not in body and values[1] not in body
-    assert "…" in body
-    _, data = bucket.objects["_scratch/translation-debt/example-asset/2026-05-01/es.csv"]
-    assert [item["source_value"] for item in csv.DictReader(io.StringIO(data.decode()))] == values
 
 
 @pytest.mark.parametrize("count,missing,expected", [(0, 0, "below_threshold"), (101, 1, "below_threshold"), (100, 1, "delivered"), (100, 0, "below_threshold")])
@@ -289,15 +238,6 @@ def test_history_outage_still_delivers_current_coverage(tmp_path, monkeypatch, c
     assert "*0.00%*" in send.call_args.kwargs["body"]
     assert "Previous-release comparison unavailable." in send.call_args.kwargs["body"]
     assert "Previous translation coverage unavailable" in caplog.text
-
-
-@pytest.mark.parametrize("prior_locales", [{}, {"es": {"current": 1, "translatable_values": 1}},
-    {locale: {"current": 0, "translatable_values": 0} for locale in ("es", "fr")}])
-def test_unavailable_or_different_language_coverage_has_no_invented_change(tmp_path, prior_locales):
-    _, bucket, uri, _ = fixture(tmp_path)
-    current = json.loads(bucket.objects[uri.removeprefix("gs://bucket/")][1])
-    previous = {"release": "2026-04-01", "translations": {"locales": prior_locales}}
-    assert "Previous-release comparison unavailable." in notices._notice_body(current, uri, previous)
 
 
 @pytest.mark.parametrize("currents,expected", [

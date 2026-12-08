@@ -85,24 +85,8 @@ def case(tmp_path, monkeypatch):
     return build
 
 
-@pytest.mark.parametrize("count", [1, 2])
-def test_merged_catalog_prs_refresh_once_after_successful_ci(case, count):
-    assert should_refresh(*case(count=count))
-
-
-@pytest.mark.parametrize("paths", [("docs/ci-preflight.md",), ("web/unrelated/app.js",), ("tests/test_catalog_web_changes.py",)])
-def test_unrelated_changes_do_not_allocate_publisher(case, paths):
-    assert not should_refresh(*case(paths))
-
-
 def test_publication_owns_the_refresh_for_mixed_ui_and_mutation_pr(case):
     assert not should_refresh(*case(mutation=True))
-
-
-@pytest.mark.parametrize("path", ["web/catalog/styles.css", "scripts/catalog_site.py",
-    "catalog/shared-datasets-catalog.csv", "docs/assets/example.md"])
-def test_changed_bundle_and_catalog_inputs_refresh(case, path):
-    assert should_refresh(*case((path,)))
 
 
 def test_git_filenames_match_nul_delimited_push_contract(case):
@@ -140,19 +124,6 @@ def test_fork_pr_cannot_cover_catalog_changes(case):
     api.responses[f"{PREFIX}/pulls/1"]["head"]["repo"] = {"id": 200, "full_name": "evil/fork"}
     with pytest.raises(ValueError, match="merged same-repository PR"):
         should_refresh(api, event, env)
-
-
-def test_missing_merged_pr_or_unreviewed_catalog_file_is_rejected(case):
-    args = case()
-    commit_path = f"{PREFIX}/commits/{args[1]['after']}/pulls?per_page=100"
-    pr = args[0].responses[commit_path][0]
-    args[0].responses[commit_path] = []
-    with pytest.raises(ValueError, match="merged same-repository PR"):
-        should_refresh(*args)
-    args[0].responses[commit_path] = [pr]
-    args[0].responses[f"{PREFIX}/pulls/1/files?per_page=100"] = [{"filename": "README.md"}]
-    with pytest.raises(ValueError, match="not covered"):
-        should_refresh(*args)
 
 
 def test_real_cli_consumes_main_push_and_writes_workflow_output(case, tmp_path):

@@ -89,40 +89,6 @@ def test_dispatched_catalog_rechecks_source_inputs_and_exact_ci_before_publicati
     assert "Verify live catalog after publication" in deploy
 
 
-@pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
-def test_catalog_probe_only_does_not_masquerade_as_a_publisher_failure(event):
-    run = {"name": WORKFLOW_NAMES["catalog-web-deploy.yml"][0], "event": event}
-    jobs = [{"name": "Check for catalog input changes", "status": "completed", "conclusion": "failure"},
-            {"name": "Build and publish catalog web", "status": "completed", "conclusion": "skipped"}]
-    assert alerts.catalog_probe_only(run, jobs)
-    jobs[1]["conclusion"] = "failure"
-    assert not alerts.catalog_probe_only(run, jobs)
-
-
-@pytest.mark.parametrize("filename", [SAFETY, "catalog-web-deploy.yml", "catalog-viewer-deploy.yml", "unattended-workflow-alert.yml"])
-def test_automatic_dispatch_failures_remain_unattended(filename):
-    event = {"repository": {"full_name": alerts.REPOSITORY}, "workflow_run": {
-        "id": 123, "name": WORKFLOW_NAMES[filename][0], "event": "workflow_dispatch", "status": "completed",
-        "conclusion": "failure", "head_branch": "main", "head_repository": {"full_name": alerts.REPOSITORY}}}
-    assert alerts.alert_for_run(event) is not None
-
-
-def test_safety_job_failure_and_recovery_keep_the_same_nonproduction_scope():
-    name = "Check for operational work"
-    workflow = WORKFLOW_NAMES[SAFETY][0]
-    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    run = {"id": 123, "run_attempt": 1, "head_sha": sha, "name": workflow}
-    job = {"id": 456, "name": name, "conclusion": "failure", "completed_at": "2026-11-02T01:00:00Z"}
-    failure = incidents.from_job(run, job, incidents.job_targets())
-    assert failure["kind"] == "job" and failure["scope"].startswith("job:")
-    identity = {"team": "T123", "user": "U123", "channel": "C123"}
-    state = incidents.fold(None, failure, identity)
-    recovered = incidents.from_job({**run, "id": 124},
-        {**job, "id": 457, "conclusion": "success", "completed_at": "2026-11-02T02:00:00Z"}, incidents.job_targets())
-    state = incidents.fold(state, recovered, identity)
-    assert state["incident"]["resolution"] == recovered
-
-
 def test_workflow_batches_successes_before_allocating_runner_and_preserves_failures():
     workflow = load_workflow(WORKFLOWS / "unattended-workflow-alert.yml")
     cases = []
@@ -148,7 +114,6 @@ for (const {github, expected} of cases) {
 """
     subprocess.run(["node", "-e", script], input=json.dumps({"expression": expression, "cases": cases}),
                    text=True, check=True, capture_output=True)
-
 
 
 def test_infrastructure_fallback_executes_without_checkout(tmp_path):

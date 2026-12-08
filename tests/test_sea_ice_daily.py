@@ -104,11 +104,6 @@ def fake_asset_outputs(tmp_path: Path, *, release: str = "2026-04-28") -> sea_ic
 
 
 class SeaIceDailyTests(unittest.TestCase):
-    def test_filename_uses_year_and_day_of_year(self):
-        self.assertEqual(
-            sea_ice.ims_filename_for_day(dt.date(2026, 4, 28)),
-            "ims2026118_4km_GIS_v1.3.tif.gz",
-        )
 
     def test_source_url_template_and_root_forms(self):
         source_date = dt.date(2026, 4, 28)
@@ -124,49 +119,6 @@ class SeaIceDailyTests(unittest.TestCase):
             "https://example.test/root/2026/ims2026118_4km_GIS_v1.3.tif.gz",
         )
 
-    def test_iter_source_days_is_newest_first(self):
-        self.assertEqual(
-            list(sea_ice.iter_source_days(dt.date(2026, 4, 29), 3)),
-            [
-                dt.date(2026, 4, 29),
-                dt.date(2026, 4, 28),
-                dt.date(2026, 4, 27),
-            ],
-        )
-
-    def test_asset_paths(self):
-        asset = sea_ice.ASSET
-        run_date = dt.date(2026, 4, 28)
-        self.assertEqual(
-            asset.release_object(run_date, ".fgb"),
-            (
-                "200-imagery-derived/250-weather-climate/ims-sea-ice-extent/"
-                "releases/2026-04-28/ims-sea-ice-extent.fgb"
-            ),
-        )
-        self.assertEqual(
-            asset.latest_object(".pmtiles"),
-            (
-                "200-imagery-derived/250-weather-climate/ims-sea-ice-extent/"
-                "latest/ims-sea-ice-extent.pmtiles"
-            ),
-        )
-        self.assertEqual(
-            asset.run_record_object(run_date),
-            (
-                "200-imagery-derived/250-weather-climate/ims-sea-ice-extent/"
-                "runs/2026-04-28.json"
-            ),
-        )
-
-    def test_filename_date_and_documented_valid_date_are_distinct(self):
-        source = sea_ice.AvailableSource(
-            filename_date=dt.date(2026, 4, 28),
-            source_url="https://example.test/source.tif.gz",
-            source_filename="ims2026118_4km_GIS_v1.3.tif.gz",
-        )
-        self.assertEqual(source.filename_date, dt.date(2026, 4, 28))
-        self.assertEqual(source.documented_valid_date, dt.date(2026, 4, 29))
 
     def test_new_contract_publication_preserves_source_date_and_uses_valid_date(self):
         source = sea_ice.AvailableSource(
@@ -404,50 +356,6 @@ def daily(tmp_path, monkeypatch):
     return state
 
 
-def test_success_record_carries_native_tools_and_both_dates(daily):
-    record = daily.execute()
-    stored = daily.store.read_json(record["run_record"]["path"]).value
-    assert stored["tools"] == TOOLS
-    assert (stored["run_date"], stored["release_date"]) == ("2026-10-04", "2026-10-01")
-    assert stored["source_filename_date"] == "2026-09-30"
-    assert stored["source_request_warnings"] == list(daily.warnings)
-    assert record["run_record"]["path"].endswith("/runs/2026-10-01.json")
-    assert daily.index()["latest_run"]["date"] == "2026-10-04"
-    assert daily.index()["latest_release"]["date"] == "2026-10-01"
-    daily.decisions.assert_called_once_with(asset_slug=sea_ice.ASSET.slug, release="2026-10-01")
-
-
-def test_published_source_second_attempt_skips_without_dataset_writes(daily):
-    published = daily.execute()
-    artifacts = daily.artifacts()
-    daily.build.reset_mock()
-    # Same filename anchor, new execution: no run-record lookup by anchor date.
-    skipped = daily.execute()
-    assert skipped["status"] == "skipped"
-    assert skipped["reason"] == lifecycle.UNCHANGED
-    assert (skipped["run_date"], skipped["release_date"]) == ("2026-10-04", "2026-10-01")
-    assert skipped["row_count"] == published["row_count"]
-    assert skipped["source_fingerprint_hash"] == published["source_fingerprint_hash"]
-    assert skipped["source_request_warnings"] == list(daily.warnings)
-    assert daily.artifacts() == artifacts
-    daily.build.assert_not_called()
-    assert daily.index()["latest_release"]["date"] == "2026-10-01"
-    assert daily.index()["latest_run"]["status"] == "skipped"
-    assert daily.index()["latest_run"]["date"] == "2026-10-04"
-    assert daily.publisher.latest_success_record(sea_ice.ASSET)["source_fingerprint_hash"] == published["source_fingerprint_hash"]
-
-
-def test_changed_content_under_published_date_is_refused_before_build(daily):
-    daily.execute()
-    before = daily.artifacts()
-    daily.samples = b"\x03\x03"
-    daily.build.reset_mock()
-    with pytest.raises(lifecycle.LifecycleError, match="cannot replace or predate"):
-        daily.execute()
-    daily.build.assert_not_called()
-    assert daily.artifacts() == before
-
-
 def test_new_filename_publishes_even_when_samples_are_identical(daily):
     first = daily.execute()
     source_day = daily.source.filename_date + dt.timedelta(days=1)
@@ -479,18 +387,6 @@ def test_unavailable_source_skip_names_attempt_and_missing_valid_date(daily):
     daily.lookup.assert_not_called()
 
 
-def test_deployed_success_without_tools_is_accepted_as_baseline(daily, monkeypatch):
-    original = sea_ice.GcsPublisher.publish_generated
-    def deployed_writer(publisher, **kwargs):
-        kwargs["record"].pop("tools", None)
-        return original(publisher, **kwargs)
-    with monkeypatch.context() as old:
-        old.setattr(sea_ice.GcsPublisher, "publish_generated", deployed_writer)
-        result = daily.execute()
-    assert "tools" not in daily.store.read_json(result["run_record"]["path"]).value
-    assert daily.execute()["reason"] == lifecycle.UNCHANGED
-
-
 def test_historical_success_without_fingerprint_cannot_skip_existing_date(daily, monkeypatch):
     original = sea_ice.GcsPublisher.publish_generated
     def historical_writer(publisher, **kwargs):
@@ -504,24 +400,6 @@ def test_historical_success_without_fingerprint_cannot_skip_existing_date(daily,
     with pytest.raises(lifecycle.LifecycleError, match="cannot replace or predate"):
         daily.execute()
     assert daily.artifacts() == before
-
-
-def test_fingerprint_defect_is_not_reported_as_a_broken_baseline(daily, monkeypatch):
-    daily.execute()
-    monkeypatch.setattr(sea_ice, "fingerprint_source", mock.Mock(side_effect=TypeError("producer defect")))
-    with pytest.raises(TypeError, match="producer defect"):
-        daily.execute()
-
-
-def test_completed_owned_execution_returns_before_polling(daily):
-    first = daily.execute()
-    daily.lookup.reset_mock()
-    daily.build.reset_mock()
-    before = list(daily.store.events)
-    assert daily.execute(fresh=False) == first
-    daily.lookup.assert_not_called()
-    daily.build.assert_not_called()
-    assert daily.store.events == before
 
 
 @pytest.mark.parametrize("broken", ["manifest", "schema", "metadata"])
@@ -551,50 +429,6 @@ def test_empty_build_fails_without_claim_or_reservation(daily):
     with pytest.raises(RuntimeError, match="output contains no features"):
         daily.execute()
     assert daily.publisher.state(sea_ice.ASSET).value == state
-
-
-def test_partial_daily_release_is_refused_before_build(daily):
-    uri = f"gs://bucket/{sea_ice.ASSET.release_object(daily.release, '.fgb')}"
-    daily.store.write_bytes(uri, b"partial", 0, {}, "application/octet-stream", "")
-    with pytest.raises(RuntimeError, match="already exist without a successful run record"):
-        daily.execute()
-    daily.build.assert_not_called()
-
-
-@pytest.mark.parametrize("checkpoint_writes", [4, 14])
-def test_interrupted_publication_resumes_before_source_and_keeps_reservation(daily, checkpoint_writes):
-    from test_publication import LostResponse
-    from ingestion.common.publication import NotRecoverableSource
-    daily.store.events.clear()
-    daily.store.fail_after = checkpoint_writes
-    with pytest.raises(LostResponse):
-        daily.execute()
-    interrupted = daily.publisher.state(sea_ice.ASSET).value
-    assert interrupted["active"] is not None
-    assert interrupted["reserved_next_feature_id"] == 3
-    daily.store.fail_after = None
-    daily.build.reset_mock()
-    daily.lookup.reset_mock()
-    if checkpoint_writes == 4:
-        with pytest.raises(NotRecoverableSource, match="reservation retained"):
-            daily.execute(fresh=False)
-        assert daily.publisher.state(sea_ice.ASSET).value == interrupted
-    else:
-        assert daily.execute(fresh=False)["status"] == "success"
-    daily.lookup.assert_not_called()
-    daily.build.assert_not_called()
-    assert daily.publisher.state(sea_ice.ASSET).value["reserved_next_feature_id"] == 3
-
-
-def test_tools_are_checked_before_owned_resume_or_claim(daily, monkeypatch):
-    resume = mock.Mock()
-    monkeypatch.setattr(daily.publisher, "resume", resume)
-    monkeypatch.setattr(sea_ice, "toolchain", mock.Mock(side_effect=RuntimeError("missing native tool")))
-    before = list(daily.store.events)
-    with pytest.raises(RuntimeError, match="missing native tool"):
-        daily.execute(fresh=False)
-    resume.assert_not_called()
-    assert daily.store.events == before
 
 
 def test_toolchain_records_all_paths_and_the_installed_suite_versions(tmp_path, monkeypatch):

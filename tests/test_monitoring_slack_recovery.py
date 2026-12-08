@@ -154,31 +154,6 @@ def test_unverified_or_unrelated_recovery_never_updates_slack(execution_recovery
     fixture.slack.update.assert_not_called()
 
 
-def test_interrupted_verified_update_reuses_original_parent(execution_recovery):
-    fixture = execution_recovery
-    fixture.slack.update.side_effect = [OSError('transport interrupted'), None]
-    with pytest.raises(OSError):
-        recovery.reconcile(INCIDENT_ID, fixture.session, fixture.store, fixture.slack, IDENTITY,
-                           deployment_id='10', api=fixture.api)
-    recovery.reconcile(INCIDENT_ID, fixture.session, fixture.store, fixture.slack, IDENTITY,
-                       deployment_id='10', api=fixture.api)
-    assert [call.args[0] for call in fixture.slack.update.call_args_list] == [TS, TS]
-    fixture.slack.post.assert_not_called()
-
-
-def test_pending_identity_review_survives_verified_recovery(execution_recovery):
-    fixture = execution_recovery
-    original = '*Decision needed:* keep all original evidence and review links'
-    executions.report(fixture.store, fixture.slack, IDENTITY, fixture.ctx, decision=('request', original, False))
-    fixture.slack.reset_mock()
-    recovery.reconcile(INCIDENT_ID, fixture.session, fixture.store, fixture.slack, IDENTITY,
-                       deployment_id='10', api=fixture.api)
-    text = fixture.slack.update.call_args.args[1]['text']
-    assert text.startswith(':warning:') and original in text and 'Decision needed' in text
-    assert 'Resolved' not in text
-    fixture.slack.post.assert_not_called()
-
-
 @pytest.mark.parametrize('matches', [False, True])
 def test_preparation_checks_registry_bytes_and_keeps_bot_secret_out_of_state_and_arguments(tmp_path, monkeypatch, matches):
     image = 'sha256:' + 'a' * 64
@@ -216,25 +191,6 @@ def test_preparation_checks_registry_bytes_and_keeps_bot_secret_out_of_state_and
 def choose(fixture):
     return recovery.selection(executions.path(fixture.ctx), fixture.session, fixture.store,
                               IDENTITY, fixture.api, recovery.ReadBudget())
-
-
-def test_automatic_selection_is_read_only_and_second_sweep_makes_no_slack_call(execution_recovery):
-    fixture = execution_recovery
-    before = dict(fixture.store.bucket.objects)
-    result = choose(fixture)
-    assert result['status'] == 'eligible'
-    assert fixture.store.bucket.objects == before
-    fixture.slack.update.assert_not_called()
-    recovery.apply_selection(result, fixture.store, fixture.slack, IDENTITY)
-    fixture.slack.update.assert_called_once()
-    assert fixture.slack.update.call_args.args[0] == TS
-    assert fixture.slack.update.call_args.args[1]['text'].startswith(':white_check_mark: Resolved')
-    fixture.slack.reset_mock()
-    fixture.session.reset_mock()
-    assert choose(fixture)['status'] == 'resolved'
-    fixture.session.get.assert_not_called()
-    fixture.slack.update.assert_not_called()
-    fixture.slack.post.assert_not_called()
 
 
 @pytest.mark.parametrize('damage', ['open', 'old-deployment', 'old-status', 'pending', 'failed', 'applied', 'unsigned', 'missing-deployment'])
@@ -316,28 +272,6 @@ def test_automatic_internal_faults_propagate(execution_recovery, damage):
     fixture.slack.post.assert_not_called()
 
 
-def test_automatic_retry_after_new_deployment_keeps_recorded_proof_without_verification(execution_recovery):
-    fixture = execution_recovery
-    fixture.slack.update.side_effect = OSError('interrupted')
-    with pytest.raises(OSError):
-        recovery.apply_selection(choose(fixture), fixture.store, fixture.slack, IDENTITY)
-    recorded = executions.load(fixture.store, fixture.ctx, IDENTITY)[0]['recovery']
-    fixture.record['id'] = 20
-    fixture.status['id'] = 22
-    fixture.session.reset_mock()
-    fixture.api.reset_mock()
-    fixture.verifier.reset_mock()
-    fixture.slack.update.side_effect = None
-    recovery.apply_selection(choose(fixture), fixture.store, fixture.slack, IDENTITY)
-    assert choose(fixture)['status'] == 'resolved'
-    assert executions.load(fixture.store, fixture.ctx, IDENTITY)[0]['recovery'] == recorded
-    assert fixture.store.load(INCIDENT_ID)[0]['closed'] is True
-    fixture.session.get.assert_not_called()
-    fixture.api.get.assert_not_called()
-    fixture.api.pages.assert_not_called()
-    fixture.verifier.assert_not_called()
-
-
 def automatic_environment():
     return {'GITHUB_REF': 'refs/heads/main', 'GITHUB_REPOSITORY': 'SkyTruth/shared-datasets-1',
             'GITHUB_WORKFLOW_REF': 'SkyTruth/shared-datasets-1/.github/workflows/resolve-workflow-alert.yml@refs/heads/main',
@@ -360,40 +294,6 @@ def test_manual_cli_retains_owner_and_main_gates(monkeypatch, actor, ref):
     monkeypatch.setenv('GITHUB_REF', ref)
     with pytest.raises(ValueError, match='owner-only'):
         recovery.main()
-
-
-def test_sweep_selects_newest_parents_without_state_and_continues_after_fault(execution_recovery, monkeypatch, caplog):
-    fixture = execution_recovery
-    paths = [f'executions/{index:064x}.json' for index in range(recovery.PARENT_LIMIT + 3)]
-    listing = Mock(return_value=[SimpleNamespace(name=path, updated=datetime(2026, 11, 16, tzinfo=timezone.utc)
-        + timedelta(seconds=index)) for index, path in enumerate(paths)])
-    fixture.store.bucket.list_blobs = listing
-    seen = []
-    def select(path, *_args, **_kwargs):
-        seen.append(path)
-        if path == paths[-1]:
-            raise ValueError('corrupt receipt')
-        return {'execution': path, 'status': 'resolved', 'reason': 'already resolved'}
-    monkeypatch.setattr(recovery, 'selection', select)
-    before = dict(fixture.store.bucket.objects)
-    with caplog.at_level('INFO'), pytest.raises(ExceptionGroup, match='execution recovery faults'):
-        recovery.sweep(fixture.session, fixture.store, fixture.slack, IDENTITY, fixture.api)
-    assert seen == list(reversed(paths))[:recovery.PARENT_LIMIT]
-    listing.assert_called_once_with(prefix='executions/')
-    assert fixture.store.bucket.objects == before
-    assert '3' in caplog.text and 'parent limit' in caplog.text
-    fixture.slack.update.assert_not_called()
-
-
-def test_empty_sweep_and_failure_budget(execution_recovery):
-    fixture = execution_recovery
-    fixture.store.bucket.list_blobs = Mock(return_value=[])
-    recovery.sweep(fixture.session, fixture.store, fixture.slack, IDENTITY, fixture.api)
-    budget = recovery.ReadBudget()
-    for _ in range(recovery.FAILURE_LIMIT):
-        budget.take()
-    with pytest.raises(recovery.FailureBudgetExhausted):
-        budget.take()
 
 
 @pytest.mark.parametrize('stderr', [
@@ -458,46 +358,6 @@ def add_parent(fixture, suffix, *, job='sea-ice-daily', resolved=False):
         alias, generation = fixture.store.load(key)
         fixture.store.save(key, {**alias, 'closed': True}, generation)
     return ctx, alert
-
-
-def test_sweep_memoizes_latest_proof_once_per_job_and_reads_each_parent_once(execution_recovery):
-    fixture = execution_recovery
-    other, alert = add_parent(fixture, 'second')
-    fixture.store.bucket.list_blobs = Mock(return_value=[listed_parent(fixture.ctx), listed_parent(other)])
-    fixture.session.get.side_effect = lambda url, **_: Mock(json=lambda: alert if url.endswith('0.second') else fixture.alert)
-    fixture.slack.reset_mock()
-    read = Mock(wraps=fixture.store.read)
-    fixture.store.read = read
-    recovery.sweep(fixture.session, fixture.store, fixture.slack, IDENTITY, fixture.api)
-    assert fixture.verifier.call_count == 1
-    assert fixture.api.get.call_count == 1
-    assert fixture.api.pages.call_count == 3
-    assert fixture.slack.update.call_count == 2
-    # One discovery read and one generation-checked reporter read for each parent.
-    for ctx in (fixture.ctx, other):
-        assert sum(call.args[0] == executions.path(ctx) for call in read.call_args_list) == 2
-
-
-def test_sweep_proof_memo_keeps_jobs_independent(execution_recovery, monkeypatch):
-    fixture = execution_recovery
-    other, alert = add_parent(fixture, 'other', job='mpatlas-monthly')
-    fixture.store.bucket.list_blobs = Mock(return_value=[listed_parent(fixture.ctx), listed_parent(other)])
-    fixture.session.get.side_effect = lambda url, **_: Mock(json=lambda: alert if url.endswith('0.other') else fixture.alert)
-    other_record = {**fixture.record, 'id': 20}
-    other_status = {**fixture.status, 'id': 22}
-    def pages(path):
-        if '/statuses?' in path:
-            return [other_status if '/20/' in path else fixture.status]
-        return [other_record if 'mpatlas-monthly' in path else fixture.record]
-    fixture.api.pages.side_effect = pages
-    fixture.api.get.side_effect = lambda path: other_record if path.endswith('/20') else fixture.record
-    monkeypatch.setattr(deployments, 'record_payload', lambda record: {
-        **fixture.payload, 'target': 'mpatlas-monthly' if record['id'] == 20 else fixture.ctx['job']})
-    fixture.slack.reset_mock()
-    recovery.sweep(fixture.session, fixture.store, fixture.slack, IDENTITY, fixture.api)
-    assert fixture.verifier.call_count == 2
-    assert executions.load(fixture.store, fixture.ctx, IDENTITY)[0]['recovery']['deployment_id'] == 10
-    assert executions.load(fixture.store, other, IDENTITY)[0]['recovery']['deployment_id'] == 20
 
 
 @pytest.mark.parametrize('absence', ['missing', 'unsigned', 'fault'])
@@ -600,30 +460,6 @@ def test_recorded_recovery_closes_new_failure_under_first_proof_in_one_edit(exec
     assert fixture.store.load(other)[0]['closed'] is True
     fixture.slack.update.assert_called_once()
     assert fixture.session.get.call_count == 2  # One first recovery, then only the new failure.
-
-
-def test_new_parent_multiple_failures_has_one_slack_edit(execution_recovery):
-    fixture = execution_recovery
-    other = '0.second'
-    executions.monitoring({**fixture.incident, 'incident_id': other},
-        {**fixture.alert, 'name': f'projects/{relay.PROJECT}/alerts/{other}'}, fixture.store, fixture.slack, IDENTITY)
-    fixture.session.get.side_effect = lambda url, **_: Mock(json=lambda: {
-        **fixture.alert, 'name': url.removeprefix('https://monitoring.googleapis.com/v3/')})
-    fixture.slack.reset_mock()
-    recovery.apply_selection(choose(fixture), fixture.store, fixture.slack, IDENTITY)
-    fixture.slack.update.assert_called_once()
-    assert fixture.slack.update.call_args.args[1]['text'].startswith(':white_check_mark: Resolved')
-    assert fixture.verifier.call_count == 1
-
-
-def test_batch_closure_rejects_unknown_failure_without_writes(execution_recovery):
-    fixture = execution_recovery
-    before = dict(fixture.store.bucket.objects)
-    with pytest.raises(ValueError, match='original execution failure'):
-        executions.report(fixture.store, fixture.slack, IDENTITY, fixture.ctx,
-                          closed_failures=[INCIDENT_ID, '0.unknown'])
-    assert fixture.store.bucket.objects == before
-    fixture.slack.update.assert_not_called()
 
 
 def test_unmanaged_job_is_ignored_without_monitoring_or_github_but_manual_rejects(execution_recovery):

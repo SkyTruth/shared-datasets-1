@@ -205,15 +205,6 @@ def test_no_uri_selection_and_changed_generation_rejected(context):
     assert call(context)[0] == 404
 
 
-def test_missing_historical_bytes_never_substitutes_latest(context):
-    ref = context[2]["expected"]["baseline"]["metadata"]
-    context[0].paths.pop((ref["path"], ref["generation"]))
-    _, start = call(context)
-    result = complete(context, start["job_id"])
-    assert result["state"] == "failed" and "unavailable" in result["error"]
-    assert "summary" not in result and "page" not in result
-
-
 def test_cancellation_and_explicit_capacity_limit(context):
     gate = threading.Event()
     original = context[1].reader

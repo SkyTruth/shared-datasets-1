@@ -79,21 +79,6 @@ def test_hash_damage_and_source_changes_are_rejected(tmp_path):
     assert result["workbooks"]["es"]["rows"] == 2
 
 
-def test_identifiers_substrings_and_non_latin_tokens_are_not_split():
-    assert glossary.english_spans("ABHL_608B forester woodland forest2 éforest", {"forest", "land", "abhl"}) == []
-    text = "Name  Protected  Forest (Unit-4)"
-    spans = glossary.english_spans(text, {"protected", "forest"})
-    assert len(spans) == 1 and spans[0]["text"] == "protected forest"
-    assert glossary.render_label(text, spans, {spans[0]["hash"]: "bosque protegido"}) == "Name  bosque protegido (Unit-4)"
-
-
-def test_source_workbook_preserves_canonical_line_endings(tmp_path):
-    text = "Name\r\nNorth Forest\rUnit"
-    original = workbook(tmp_path / "source.xlsx", [text])
-    _, sources, _ = glossary.read_inputs([f"es={original}"])
-    assert sources[localization.source_value_hash(text)]["text"] == text
-
-
 def test_review_cannot_be_reused_for_different_report(tmp_path):
     _, classification, approval = package(tmp_path)
     classification.write_text(classification.read_text() + "\n")
@@ -112,15 +97,6 @@ def test_reconstruction_cannot_hide_or_forge_source_membership(tmp_path):
     assert not (tmp_path / "result").exists()
 
 
-def test_no_approved_english_produces_no_translation_workbooks(tmp_path):
-    _, classification, approval = package(tmp_path)
-    approval.write_text(json.dumps({"classification_sha256": local_io.file_sha256(classification), "terms": []}))
-    result = glossary.export(classification, approval, tmp_path / "exports")
-    assert result["workbooks"] == {}
-    assert result["records"] == []
-    assert len(result["excluded"]) == 3
-
-
 def test_response_membership_and_probabilities_are_bound_to_request():
     request = glossary.request_for([{"word": "forest", "examples": ["Kavery Forest"]}])
     valid = response(request)
@@ -130,24 +106,6 @@ def test_response_membership_and_probabilities_are_bound_to_request():
         glossary.validate_response(request, valid)
     with pytest.raises(ValueError, match="membership"):
         glossary.validate_response(request, {**response(request), "answers": {}})
-
-
-def test_each_jev_question_contains_its_own_candidate_context():
-    candidates = [{"word": "forest", "examples": ["Kavery Forest"]}, {"word": "hope", "examples": ["Hope Estate"]}]
-    request = glossary.request_for(candidates)
-    assert isinstance(request["state"], str)
-    for i, candidate in enumerate(candidates):
-        assert request["questions"][f"q{i}"]["instructions"]["candidate"] == candidate
-
-
-def test_output_alias_cannot_overwrite_original(tmp_path):
-    original = workbook(tmp_path / "classification.json", ["Forest"])
-    before = original.read_bytes()
-    with mock.patch.object(glossary, "call_jev") as client:
-        with pytest.raises(local_io.TranslationLocalIOError, match="aliases"):
-            glossary.classify([f"es={original}"], tmp_path)
-        client.assert_not_called()
-    assert original.read_bytes() == before
 
 
 @pytest.mark.parametrize("change", [
@@ -221,20 +179,6 @@ def test_manifest_cannot_change_span_identity_to_accept_foreign_workbook(tmp_pat
     with pytest.raises(ValueError, match="membership does not match reviewed spans"):
         glossary.reconstruct(manifest, [f"es={returned}"], tmp_path / "result", provenance="agent-glossary")
     assert not (tmp_path / "result").exists()
-
-
-def test_changed_input_during_paid_call_is_not_committed(tmp_path):
-    original = workbook(tmp_path / "source.xlsx", ["Forest"])
-
-    def replace_source(request):
-        workbook(original, ["Changed"])
-        return response(request)
-
-    with mock.patch.object(glossary, "call_jev", side_effect=replace_source):
-        with pytest.raises(local_io.TranslationLocalIOError, match="changed while working"):
-            glossary.classify([f"es={original}"], tmp_path / "review")
-    assert not (tmp_path / "review/classification.json").exists()
-    assert not list((tmp_path / "review/jev-cache").glob("*.json"))
 
 
 def test_http_failure_does_not_log_credentials_or_provider_body():

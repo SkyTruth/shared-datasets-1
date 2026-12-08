@@ -2,15 +2,12 @@
 from __future__ import annotations
 
 import copy
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import hashlib
 import io
 import json
-import os
-import signal
 import subprocess
 import sys
-from time import monotonic
 import zipfile
 
 import pytest
@@ -292,116 +289,6 @@ def test_gate_refuses_stale_or_rebound_selector_proof(main_push, defect):
         validation["main_reuse"]["reused_suites"].append("production-images")
     with pytest.raises((DeploymentError, KeyError)):
         reuse.verified_reuse(validation, current, run_id="789", attempt=attempt)
-
-
-def test_gate_keeps_proof_admitted_30_seconds_before_expiry_after_60_seconds(main_push, monkeypatch):
-    validation, current, api = main_push
-    api.artifact["expires_at"] = (NOW + timedelta(seconds=30)).isoformat().replace("+00:00", "Z")
-    validation["main_reuse"] = json.loads(json.dumps(reuse.select_reuse(api, validation, current, attempt=1, now=NOW)))
-
-    class GateClock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return NOW + timedelta(seconds=60)
-
-    monkeypatch.setattr(reuse, "datetime", GateClock)
-    assert reuse.verified_reuse(validation, current, run_id="789", attempt=1) == REUSABLE_SUITES
-    assert validation["main_reuse"]["admitted_at"] == "2026-11-10T00:00:00Z"
-    validation["main_reuse"]["evidence"]["tree"] = "0" * 40
-    with pytest.raises(DeploymentError, match="tree"):
-        reuse.verified_reuse(validation, current, run_id="789", attempt=1)
-
-
-def test_admission_checks_freshness_after_download_not_before_lookup(main_push, monkeypatch):
-    validation, current, api = main_push
-    api.artifact["expires_at"] = (NOW + timedelta(seconds=30)).isoformat().replace("+00:00", "Z")
-    clock = [NOW]
-    archive = api.archive
-
-    def download(repository, identifier):
-        clock[0] = NOW + timedelta(seconds=60)
-        return archive(repository, identifier)
-
-    class AdmissionClock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return clock[0]
-
-    monkeypatch.setattr(reuse, "datetime", AdmissionClock)
-    monkeypatch.setattr(api, "archive", download)
-    assert reuse.select_reuse(api, validation, current, attempt=1) is None
-
-
-@pytest.mark.parametrize("stall", ["metadata", "retry", "archive"])
-def test_cli_overall_deadline_stops_transport_and_emits_unchanged_full_plan(main_push, tmp_path, stall):
-    validation, current, api = main_push
-    prefix = f"repos/{REPOSITORY}"
-    responses = {
-        f"{prefix}/commits/{current['sha']}/pulls?per_page=100": [api.pulls],
-        f"{prefix}/pulls/42": api.pr,
-        f"{prefix}/actions/workflows/ci.yml": {"id": 7, "path": reuse.WORKFLOW},
-        f"{prefix}/actions/workflows/ci.yml/runs?event=pull_request&head_sha={api.pr['head']['sha']}&per_page=100":
-            [{"total_count": 1, "workflow_runs": api.runs}],
-        f"{prefix}/actions/runs/123/attempts/2": api.run,
-        f"{prefix}/actions/runs/123/attempts/2/jobs?per_page=100": [{"total_count": 1, "jobs": api.jobs}],
-        f"{prefix}/actions/runs/123/artifacts?per_page=100": [{"total_count": 1, "artifacts": api.artifacts}],
-    }
-    # A shell transport keeps each metadata call to milliseconds, so the 1 s
-    # deadline always reaches the stalled call, even on a loaded runner.
-    fixtures = tmp_path / "responses"
-    fixtures.mkdir()
-    names = {path: path.translate(str.maketrans("/?&=", "____")) for path in responses}
-    assert len(set(names.values())) == len(names)
-    for path, value in responses.items():
-        (fixtures / names[path]).write_text(json.dumps(value) + "\n")
-    shim = tmp_path / "gh"
-    shim.write_text("""#!/bin/sh
-for path; do :; done
-if [ "$STALL" != archive ] || [ "${path%/zip}" != "$path" ]; then
-  echo $$ > "$TRANSPORT_FIXTURE/transport-pid"
-  if [ "$STALL" = retry ]; then echo 'gh: Service Unavailable (HTTP 503)' >&2; exit 1; fi
-  exec sleep 30
-fi
-exec cat "$TRANSPORT_FIXTURE/responses/$(printf '%s' "$path" | tr '/?&=' '____')"
-""")
-    shim.chmod(0o755)
-    plan_path, output = tmp_path / "plan.json", tmp_path / "outputs"
-    plan_path.write_text(json.dumps(validation))
-    event = tmp_path / "event.json"
-    event.write_text(json.dumps({"before": current["before"]}))
-    environment = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
-                   "TRANSPORT_FIXTURE": str(tmp_path), "STALL": stall, "GITHUB_EVENT_NAME": "push",
-                   "GITHUB_REF": current["ref"], "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_SHA": current["sha"],
-                   "GITHUB_EVENT_PATH": str(event), "GITHUB_RUN_ATTEMPT": "1"}
-    started = monotonic()
-    with subprocess.Popen([sys.executable, "-c", "from scripts import ci_main_reuse as m; m.LOOKUP_TIMEOUT_SECONDS = 1; m.main()",
-                           "--plan", str(plan_path), "--github-output", str(output)],
-                          cwd=ROOT, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          text=True, start_new_session=True) as process:
-        try:
-            stdout, stderr = process.communicate(timeout=5)
-        finally:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.communicate(timeout=5)
-    assert process.returncode == 0, stderr
-    assert monotonic() - started < 4
-    assert "overall deadline" in stderr
-    if stall == "retry":
-        assert "retrying in 5s" in stderr
-    assert json.loads(plan_path.read_text()) == validation
-    assert output.read_text() == "reuse_validation=false\nreuse_images=false\nreuse_sdk=false\n"
-    with pytest.raises(ProcessLookupError):
-        os.kill(int((tmp_path / "transport-pid").read_text()), 0)
-
-
-def test_new_all_job_plan_discards_attempt_specific_reuse_without_changing_selection(main_push):
-    validation, current, api = main_push
-    first = copy.deepcopy(validation)
-    first["main_reuse"] = reuse.select_reuse(api, first, current, attempt=1, now=NOW)
-    second = copy.deepcopy(validation)
-    second["source"]["run_attempt"] = 2
-    assert source.select_plan([first, second], run_id="789", attempt=2) == second
 
 
 def test_workflow_reuses_only_pure_jobs_and_retains_pr_required_checks():

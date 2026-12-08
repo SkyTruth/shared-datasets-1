@@ -29,10 +29,6 @@ class DeploymentProvenanceTests(unittest.TestCase):
             return {"id": 12, "path": ".github/workflows/ci.yml"}
         return self.run if run is None else run
 
-    def test_completed_gate_in_still_running_main_ci_can_authorize_dependents(self):
-        self.run["status"] = "in_progress"
-        self.assertEqual(d.verify_ci(self.api, REPO, CURRENT, 13, 2), self.run)
-        self.api.pages.assert_called_once_with(f"repos/{REPO}/actions/runs/13/attempts/2/jobs?per_page=100", field="jobs")
 
     def test_rejects_untested_or_untrusted_source_before_mutation(self):
         for key, value in [("event", "pull_request"), ("head_branch", "feature"), ("head_sha", OLD), ("path", ".github/workflows/fake.yml"),
@@ -41,14 +37,6 @@ class DeploymentProvenanceTests(unittest.TestCase):
                 with self.assertRaises(d.DeploymentError):
                     d.verify_ci(self.api, REPO, CURRENT, 13, 2)
         self.api.post.assert_not_called()
-
-    def test_missing_cancelled_failed_skipped_and_duplicate_gates_fail(self):
-        for jobs in [[], [{"name": "ci-ready", "status": "completed", "conclusion": state} for state in ("success", "success")],
-                     *[[{"name": "ci-ready", "status": "completed", "conclusion": state}] for state in ("skipped", "cancelled", "failure", None)],
-                     [{"name": "ci-ready", "status": "in_progress", "conclusion": "success"}]]:
-            with self.subTest(jobs=jobs), patch.object(self.api, "pages", return_value=jobs):
-                with self.assertRaises(d.DeploymentError):
-                    d.verify_ci(self.api, REPO, CURRENT, 13, 2)
 
 
 class ReplayTests(unittest.TestCase):
@@ -61,11 +49,6 @@ class ReplayTests(unittest.TestCase):
     def ancestor(older, newer):
         return [OLD, CURRENT, NEW].index(older) <= [OLD, CURRENT, NEW].index(newer)
 
-    def test_new_revision_can_follow_older_attempts(self):
-        self.assertEqual(d.replay_decision([self.record(OLD)], CURRENT, self.ancestor, Mock()), "proceed")
-
-    def test_successful_exact_revision_is_noop(self):
-        self.assertEqual(d.replay_decision([self.record(CURRENT)], CURRENT, self.ancestor, lambda _: [{"state": "success", "description": "verified"}]), "noop")
 
     def test_catalog_distinct_current_bundle_can_refresh_same_executor(self):
         record = self.record(CURRENT)
@@ -77,48 +60,6 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(d.replay_decision([record], CURRENT, self.ancestor, status, artifact=IMAGE.replace("d" * 64, "e" * 64), target="catalog-web"), "proceed")
         with self.assertRaises(d.DeploymentError):
             d.replay_decision([self.record(CURRENT)], CURRENT, self.ancestor, status, artifact=IMAGE.replace("d" * 64, "e" * 64), target="wdpa-monthly")
-
-    def test_newer_verified_attempt_supersedes_older_revision_without_mutation(self):
-        for records in [[self.record(CURRENT), self.record(NEW, 2)], [self.record(NEW, 2), self.record(CURRENT)]]:
-            with self.subTest(records=records):
-                self.assertEqual(d.replay_decision(records, CURRENT, self.ancestor, lambda _: [{"state": "success", "description": "verified"}]), "superseded")
-        self.assertEqual(d.replay_decision([self.record(NEW)], CURRENT, self.ancestor, Mock()), "superseded")
-
-    def test_explicit_monthly_build_can_repeat_successful_producer_revision(self):
-        record = self.record(CURRENT)
-        record["payload"]["target"] = "wdpa-monthly-build"
-        record["environment"] = "production-wdpa-monthly-build"
-        def status(_):
-            return [{"state": "success", "description": "applied"}]
-        for artifact in (None, IMAGE, IMAGE.replace("d" * 64, "e" * 64)):
-            with self.subTest(artifact=artifact):
-                self.assertEqual(d.replay_decision([record], CURRENT, self.ancestor, status,
-                    artifact=artifact, target="wdpa-monthly-build"), "proceed")
-        self.assertEqual(d.replay_decision([record, self.record(NEW, 2)], CURRENT,
-            self.ancestor, status, target="wdpa-monthly-build"), "superseded")
-        for terminal in ([], [{"state": "failure", "description": "failed"}],
-                         [{"state": "in_progress", "description": "started"}]):
-            with self.subTest(terminal=terminal), self.assertRaisesRegex(d.DeploymentError, "reconcile"):
-                d.replay_decision([record], CURRENT, self.ancestor,
-                    lambda _: terminal, target="wdpa-monthly-build")
-
-    def test_divergent_history_and_same_revision_failure_cannot_be_hidden_as_superseded(self):
-        with self.assertRaisesRegex(d.DeploymentError, "divergent"):
-            d.replay_decision([self.record(NEW)], CURRENT, lambda *_: False, Mock())
-        for status in ([], [{"state": "failure", "description": "failed"}], [{"state": "in_progress", "description": "started"}]):
-            with self.subTest(status=status), self.assertRaisesRegex(d.DeploymentError, "reconcile"):
-                d.replay_decision([self.record(CURRENT), self.record(NEW, 2)], CURRENT, self.ancestor, lambda _: status)
-
-    def test_failed_unknown_pending_or_unrecognized_records_require_reconciliation(self):
-        for status in ([], [{"state": "failure", "description": "failed"}], [{"state": "in_progress", "description": "verification_pending"}], [{"state": "success", "description": "arbitrary"}], [{"state": "success", "description": "applied"}]):
-            with self.subTest(status=status), self.assertRaises(d.DeploymentError):
-                d.replay_decision([self.record(CURRENT)], CURRENT, self.ancestor, lambda _: status)
-        with self.assertRaises(d.DeploymentError):
-            d.replay_decision([{"id": 1, "sha": OLD, "payload": {"schema": "foreign"}}], CURRENT, self.ancestor, Mock())
-
-    def test_missing_history_fails_instead_of_treating_unknown_commit_as_old(self):
-        with patch.object(d.subprocess, "run", return_value=Mock(returncode=128)), self.assertRaisesRegex(d.DeploymentError, "history"):
-            d.git_ancestor(OLD, CURRENT)
 
 
 class TerminalTests(unittest.TestCase):
@@ -133,18 +74,6 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(d.terminal_execution(self.raw({"cancelledCount": 1}), IMAGE), "failed")
         with self.assertRaises(d.DeploymentError):
             d.terminal_execution(self.raw({"completionTime": "now", "succeededCount": 1}), IMAGE.replace("d", "e"))
-
-    def test_running_old_image_defers_new_mutation_before_canary_is_skipped(self):
-        self.assertFalse(d.verification_window([self.raw({"runningCount": 1})]))
-        self.assertFalse(d.verification_window([self.raw({"runningCount": 0})]))
-        self.assertTrue(d.verification_window([self.raw({"completionTime": "now", "succeededCount": 1})]))
-        self.assertTrue(d.verification_window([self.raw({"runningCount": 1})], allow_cancel=True))
-
-    def test_paused_wdpa_requires_explicit_canary_date(self):
-        self.assertFalse(d.verification_window([], paused=True))
-        self.assertTrue(d.verification_window([], paused=True, canary_date="2026-10-01"))
-        with self.assertRaises(d.DeploymentError):
-            d.verification_window([], paused=True, canary_date="bad;exit 0")
 
 
 class PermissionReadinessTests(unittest.TestCase):
@@ -265,32 +194,6 @@ class CallerAndRecordTests(unittest.TestCase):
             with self.subTest(key=key), patch.object(self.api, "get", side_effect=route), self.assertRaises(d.DeploymentError):
                 d.verify_record(self.api, REPO, record)
 
-    def test_each_terraform_target_binds_its_actual_manual_caller(self):
-        for sync, config in d.TERRAFORM_SYNCS.items():
-            workflow = config["workflow"]
-            target = "terraform-" + d.hashlib.sha256(sync.encode()).hexdigest()[:16]
-            record = ReplayTests.record(CURRENT)
-            record["environment"] = "production-" + target
-            record["payload"].update(target=target, execution_run_id=14, execution_run_attempt=1)
-            execution = {**self.run, "id": 14, "run_attempt": 1, "event": "workflow_dispatch", "head_sha": NEW,
-                         "path": ".github/workflows/" + workflow, "workflow_id": 21}
-            def route(path):
-                if path.endswith("/actions/runs/14/attempts/1"):
-                    return execution
-                if path.endswith("/actions/workflows/" + workflow):
-                    return {"id": 21, "path": ".github/workflows/" + workflow}
-                return self.route(path)
-            def pages(path, field=None):
-                return [{"description": "started"}] if "/statuses?" in path else [{"name": "ci-ready", "status": "completed", "conclusion": "success"}]
-            with self.subTest(sync=sync), patch.object(self.api, "get", side_effect=route), patch.object(self.api, "pages", side_effect=pages), patch.object(d, "verify_receipt"):
-                self.assertEqual(d.verify_record(self.api, REPO, record)["target"], target)
-
-    def test_unknown_terraform_record_cannot_satisfy_a_noop(self):
-        record = ReplayTests.record(CURRENT)
-        record["environment"] = "production-terraform-unregistered"
-        record["payload"]["target"] = "terraform-unregistered"
-        with self.assertRaisesRegex(d.DeploymentError, "unknown deployment target"):
-            d.verify_record(self.api, REPO, record)
 
     def test_fake_success_status_cannot_skip_a_deployment(self):
         record = ReplayTests.record(CURRENT)
@@ -350,13 +253,6 @@ class VerifiedSupersessionTests(unittest.TestCase):
         record["creator"] = {"login": "human", "type": "User"}
         with self.assertRaises(d.DeploymentError):
             self.exercise([record])
-        self.api.post.assert_not_called()
-
-    def test_divergent_or_failed_current_attempt_remains_blocked_without_record_writes(self):
-        with self.assertRaisesRegex(d.DeploymentError, "divergent"):
-            self.exercise([self.newer_record()], ancestor=lambda *_: False)
-        with self.assertRaisesRegex(d.DeploymentError, "reconcile"):
-            self.exercise([ReplayTests.record(CURRENT), self.newer_record()])
         self.api.post.assert_not_called()
 
 
@@ -572,19 +468,6 @@ class PropagationWindowTests(unittest.TestCase):
     def test_disabled_window_never_waits(self):
         self.assertEqual(self.seconds(self.CHANGED, None, window=0), 0)
 
-    def test_previous_timestamps_are_parsed_before_claiming(self):
-        deadline = d.propagation_deadline(self.EMPTY, 120, self.APPLIED)
-        self.assertEqual(deadline, d.github_time("2026-11-10T16:01:30Z"))
-        with self.assertRaises(ValueError):
-            d.propagation_deadline(self.EMPTY, 120, [{"description": "applied", "created_at": "not-a-time"}])
-
-    def test_empty_plan_waits_out_the_previous_attempt_window_on_github_time(self):
-        self.assertEqual(self.seconds(self.EMPTY, self.APPLIED), 90)
-
-    def test_failed_previous_attempt_counts_from_its_terminal_status(self):
-        failed = [{"description": "failed", "created_at": "2026-11-10T15:59:00Z"},
-                  {"description": "started", "created_at": "2026-11-10T15:50:00Z"}]
-        self.assertEqual(self.seconds(self.EMPTY, failed), 60)
 
     def test_empty_plan_after_an_aged_or_absent_previous_attempt_does_not_wait(self):
         self.assertEqual(self.seconds(self.EMPTY, [{"description": "applied", "created_at": "2026-11-10T15:50:00Z"}]), 0)

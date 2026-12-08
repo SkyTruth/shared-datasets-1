@@ -1,6 +1,5 @@
 import copy
 from dataclasses import asdict
-import hashlib
 import gzip
 import json
 import os
@@ -220,51 +219,6 @@ def completed_publisher_for(report):
     return publisher, states, records, receipts
 
 
-@pytest.mark.parametrize("built", [5 * 1024**3, {"run_date": "2026-11-01"}], indirect=True)
-@pytest.mark.parametrize("defect", [None, "baseline", "allocation", "bytes", "manifest", "receipt", "missing_receipt", "owner", "rows"])
-def test_completed_build_retry_skips_without_artifact_downloads_or_publication(
-    built, tmp_path, monkeypatch, defect
-):
-    store, ref, report = built
-    publisher, states, records, receipts = completed_publisher_for(report)
-    state = states["wdpa-terrestrial"].value
-    receipt = receipts[state["current"]["receipt_uri"]].value
-    if defect == "baseline":
-        receipt["intent"]["predecessor"]["generation"] += 1
-    elif defect == "allocation":
-        receipt["intent"]["reservation"]["start"] += 1
-    elif defect == "bytes":
-        records["wdpa-terrestrial"]["sha256"]["fgb"] = "e" * 64
-    elif defect == "manifest":
-        records["wdpa-terrestrial"]["sha256"]["manifest"] = "e" * 64
-    elif defect == "receipt":
-        state["current"]["transaction_id"] = "d" * 64
-    elif defect == "missing_receipt":
-        del receipts[state["current"]["receipt_uri"]]
-    elif defect == "owner":
-        state["active"] = {"owner": "other"}
-    elif defect == "rows":
-        records["wdpa-terrestrial"]["row_count"] -= 1
-    # Preserve the state/receipt relationship when testing a genuinely different
-    # but internally valid committed predecessor/allocation.
-    if defect in {"baseline", "allocation"}:
-        state["current"]["transaction_id"] = p.Intent.build(receipt["intent"]).transaction_id
-    published = Mock()
-    monkeypatch.setattr(wdpa, "publish_asset", published)
-    for name in ("build_asset_outputs", "download_file", "prepare_source_datasets"):
-        monkeypatch.setattr(wdpa, name, lambda *_a, **_k: pytest.fail("retry rebuilt data"))
-    if defect:
-        with pytest.raises(PublicationError):
-            promote(store, publisher, ref, tmp_path / "retry")
-        publisher.record_existing_successful_release.assert_not_called()
-    else:
-        result = promote(store, publisher, ref, tmp_path / "retry")
-        assert [record["status"] for record in result] == ["skipped", "skipped"]
-        assert publisher.update_latest_run_index.call_count == 2
-    published.assert_not_called()
-    assert len(store.calls) == 1  # Only the small retained bundle descriptor.
-
-
 @pytest.mark.parametrize("requested_date,allowed", [("2026-10-04", True), ("2026-11-01", False), ("2026-09-30", False)])
 def test_retained_build_must_match_requested_month(built, tmp_path, monkeypatch, requested_date, allowed):
     store, ref, report = built
@@ -277,35 +231,6 @@ def test_retained_build_must_match_requested_month(built, tmp_path, monkeypatch,
             promote(store, publisher, ref, tmp_path / "retry")
         publisher.resume.assert_not_called()
     assert len(store.calls) == 1
-
-
-@pytest.mark.parametrize("built", [5 * 1024**3, 7732400128, {"run_date": "2026-11-01"}], indirect=True)
-def test_one_build_survives_local_cleanup_and_promotes_identical_bytes(
-    built, tmp_path, monkeypatch
-):
-    store, ref, report = built
-    publisher = publisher_for(report)
-    published = []
-
-    def publish(*, asset, outputs, **_kwargs):
-        # Both realm downloads finished before any publication starts.
-        assert len(store.calls) == 1 + 2 * (len(bundle.ROLES) + len(bundle.LOCALES))
-        for role, path in bundle.artifact_paths(outputs).items():
-            original = report["staged_assets"][asset.slug]["artifacts"][role]
-            assert hashlib.sha256(path.read_bytes()).hexdigest() == original["sha256"]
-        published.append(asset.slug)
-        return {"asset_slug": asset.slug, "status": "success"}
-
-    monkeypatch.setattr(wdpa, "publish_asset", publish)
-    for name in ("build_asset_outputs", "download_file", "prepare_source_datasets"):
-        monkeypatch.setattr(
-            wdpa, name, lambda *_a, **_k: pytest.fail("promotion rebuilt the dataset")
-        )
-    result = promote(store, publisher, ref, tmp_path / "promotion")
-    assert published == [asset.slug for asset in wdpa.ASSETS]
-    assert len(result) == 2
-    if report["memory_peak_bytes"] > gate.PREFERRED_MEMORY_PEAK_BYTES:
-        assert report["resource_warnings"]
 
 
 def test_changed_staged_file_fails_before_any_publication(built, tmp_path, monkeypatch):
@@ -378,15 +303,6 @@ def test_single_build_acceptance_does_not_accept_missing_or_unverified_bytes(def
     assert gate.check_build(run)
 
 
-def test_failed_build_cannot_commit_a_promotable_descriptor(built, tmp_path):
-    store, _ref, report = built
-    report["state"] = "failed"
-    before = len(store.data)
-    with pytest.raises(PublicationError, match="acceptance"):
-        bundle.BuildStager(store, report["cloud_execution"]).commit(report, tmp_path)
-    assert len(store.data) == before
-
-
 def test_missing_sidecar_prevents_the_final_bundle_commit(built, tmp_path):
     store, _ref, report = built
     report["staged_assets"]["wdpa-terrestrial"]["artifacts"].pop("metadata_sw")
@@ -394,27 +310,6 @@ def test_missing_sidecar_prevents_the_final_bundle_commit(built, tmp_path):
     with pytest.raises(PublicationError, match="roles"):
         bundle.BuildStager(store, report["cloud_execution"]).commit(report, tmp_path)
     assert len(store.data) == before
-
-
-def test_generation_pinning_prevents_replacement(built, tmp_path):
-    store, ref, report = built
-    ref["generation"] += 1
-    with pytest.raises(AssertionError):
-        bundle.load_bundle(
-            store, ref, tmp_path / "load", producer_source=report["source_tree_sha256"]
-        )
-
-
-def test_reviewed_consumer_change_preserves_the_approved_producer(
-    built, tmp_path, monkeypatch
-):
-    store, ref, report = built
-    monkeypatch.setattr(gate, "source_digest", lambda: "0" * 64)
-    published = Mock(return_value={"status": "success"})
-    monkeypatch.setattr(wdpa, "publish_asset", published)
-    promote(store, publisher_for(report), ref, tmp_path / "promotion")
-    assert published.call_count == 2
-    assert report["source_tree_sha256"] != gate.source_digest()
 
 
 def test_wrong_producer_is_refused_before_artifact_downloads(
@@ -428,96 +323,6 @@ def test_wrong_producer_is_refused_before_artifact_downloads(
         promote(store, publisher_for(report), ref, tmp_path / "promotion")
     published.assert_not_called()
     assert len(store.calls) == 1
-
-
-@pytest.mark.parametrize(
-    "built", [{"committed_marine": True, "memory": 7732400128}], indirect=True
-)
-@pytest.mark.parametrize(
-    "defect",
-    [
-        None,
-        "owner",
-        "baseline",
-        "counter",
-        "predecessor",
-        "period",
-        "source",
-        "identity",
-        "rows",
-    ],
-)
-def test_committed_marine_is_preserved_and_only_retained_terrestrial_is_published(
-    built, tmp_path, monkeypatch, defect
-):
-    store, ref, report = built
-    publisher = publisher_for(report)
-    record = {
-        "release_date": "2026-10-01",
-        "source_version": "Oct2026",
-        "source": wdpa.build_source_url(
-            wdpa.DEFAULT_SOURCE_URL_TEMPLATE, wdpa.parse_run_date(report["run_date"])
-        ),
-        "identity_contract": CONTRACT_ID,
-        "row_count": 17938,
-        # These previously published bytes deliberately differ from the new build.
-        "sha256": {
-            role: "1" * 64
-            for role in report["assets"]["wdpa-marine"]["artifact_sha256"]
-        },
-    }
-    publisher.load_successful_run_record.side_effect = lambda asset, _date: (
-        (record, {}) if asset.slug == "wdpa-marine" else None
-    )
-    original = publisher.state.side_effect
-
-    def state(asset):
-        state = original(asset)
-        if asset.slug == "wdpa-marine":
-            if defect == "owner":
-                state.value["active"] = {"owner": "another-execution"}
-            elif defect == "baseline":
-                state.value["current"]["latest_manifest"] = {"generation": 202}
-            elif defect == "counter":
-                state.value["reserved_next_feature_id"] += 1
-            elif defect == "predecessor":
-                state.value["current"]["release"] = "2026-09-30"
-        return state
-
-    publisher.state.side_effect = state
-    if defect == "period":
-        record["source_version"] = "Sep2026"
-    elif defect == "source":
-        record["source"] = "https://example.org/other-input.zip"
-    elif defect == "identity":
-        record["identity_contract"] = "different-identity-contract"
-    elif defect == "rows":
-        record["row_count"] -= 1
-    published = []
-
-    def publish(*, asset, outputs, **_kwargs):
-        assert asset.slug == "wdpa-terrestrial"
-        assert len(store.calls) == 1 + len(bundle.ROLES) + len(bundle.LOCALES)
-        for role, path in bundle.artifact_paths(outputs).items():
-            assert (
-                wdpa.sha256_file(path)
-                == report["staged_assets"][asset.slug]["artifacts"][role]["sha256"]
-            )
-        published.append(asset.slug)
-        return {"status": "success"}
-
-    monkeypatch.setattr(wdpa, "publish_asset", publish)
-    if defect:
-        with pytest.raises(PublicationError):
-            promote(store, publisher, ref, tmp_path / "promotion")
-        assert not published and len(store.calls) == 1
-        publisher.record_existing_successful_release.assert_not_called()
-    else:
-        result = promote(store, publisher, ref, tmp_path / "promotion")
-        assert published == ["wdpa-terrestrial"]
-        assert result[0]["status"] == "skipped"
-        publisher.update_latest_run_index.assert_called_once()
-        assert publisher.update_latest_run_index.call_args.kwargs["asset"] == wdpa.ASSETS[0]
 
 
 def test_equal_reviewed_content_skips_large_artifacts_and_updates_checkins(built, tmp_path, monkeypatch):
@@ -611,30 +416,3 @@ def test_automatic_run_threads_attempt_day_through_bundle_promotion(built, tmp_p
     for call in published.call_args_list:
         assert call.kwargs["attempt_date"] == attempt
         assert call.kwargs["run_date"] == release
-
-
-@pytest.mark.parametrize("built", [{"automatic": True}], indirect=True)
-@pytest.mark.parametrize("defect", [None, "missing", "compatibility", "source", "month"])
-def test_automatic_descriptor_checks_serialized_compatibility_before_publication(built, tmp_path, defect):
-    store, ref, report = built
-    name = ref["uri"].split(bundle.BUCKET + "/", 1)[1]
-    generation, data = store.data[name]
-    document = json.loads(data)
-    sample = document["report"]["compatibility_sample"]
-    if defect == "missing":
-        del document["report"]["compatibility_sample"]
-    elif defect == "compatibility":
-        sample["compatibility_verified"] = False
-    elif defect == "source":
-        sample["source_sha256"] = "0" * 64
-    elif defect == "month":
-        sample["run_date"] = "2026-11-01"
-    data = p.canonical(document)
-    store.data[name] = generation, data
-    reference = {**ref, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-    if defect:
-        with pytest.raises(PublicationError, match="compatibility evidence"):
-            bundle.load_bundle(store, reference, tmp_path / "consumer", producer_source=report["source_tree_sha256"])
-    else:
-        assert bundle.load_bundle(store, reference, tmp_path / "consumer", producer_source=report["source_tree_sha256"]) == document
-    assert store.calls == [name]

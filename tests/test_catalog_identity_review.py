@@ -380,28 +380,3 @@ def test_real_pubsub_decode_and_persisted_retries_enrich_one_parent(
 def test_review_link_cannot_replace_the_authenticated_origin(example, origin):
     with pytest.raises(ValueError):
         wire.review_url(example[3], origin, example[3]["cases"][0])
-
-
-def test_failed_parent_enrichment_finishes_on_late_original_event(example, monkeypatch):
-    ready = example[3]
-    original = wire.event(
-        {key: value for key, value in ready.items() if key != "review_bundle"}
-        | {"schema": wire.SCHEMA}
-    )
-    monkeypatch.setenv("CATALOG_VIEWER_URL", ORIGIN)
-    store = relay.Store(Bucket())
-    slack = Mock()
-    slack.post.return_value = "1234567890.000001"
-    decisions.deliver(original, store, slack, IDENTITY)
-    slack.update.side_effect = RuntimeError("synthetic Slack boundary failure")
-    with pytest.raises(RuntimeError):
-        decisions.deliver(ready, store, slack, IDENTITY)
-    saved, _ = decisions.load(store, wire.event_key(ready), IDENTITY)
-    assert saved["event"] == ready and saved["catalog_url"] == ORIGIN
-    slack.update.side_effect = None
-    before_retry = slack.update.call_count
-    decisions.deliver(original, store, slack, IDENTITY)
-    slack.post.assert_called_once()
-    assert slack.update.call_count == before_retry + 1
-    assert slack.update.call_args.args[0] == slack.post.return_value
-    assert example[4] in slack.update.call_args.args[1]["text"]

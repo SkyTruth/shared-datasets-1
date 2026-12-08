@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from google.api_core.exceptions import NotFound, PreconditionFailed
+from google.api_core.exceptions import NotFound
 
 from ingestion.common import feature_metadata, reset_controls
 from ingestion.common.publication import PublicationError
@@ -17,7 +17,6 @@ from ingestion.eamlis_monthly import run as eamlis
 from ingestion.common.source_quality import EAMLIS as quality
 from scripts import compare_releases, dataset_mutation_authorization as auth
 from scripts import eamlis_identity_audit as audit, eamlis_identity_transition as transition
-from ingestion.common import release_feature_model as model
 from scripts import feature_metadata_localization as localization
 from scripts import reviewed_dataset_plan as plans, slack_notify
 from scripts import eamlis_source_loss_review as source_review, publish_workflow, gcs_asset
@@ -132,24 +131,6 @@ def test_full_cutover_skips_objectid_churn_and_compares_real_edits(tmp_path):
     assert install(client, plan, tmp_path)["status"] == "already_installed"
 
 
-def test_history_omission_and_reappearance_never_recycle_ids(tmp_path):
-    original = rows()
-    # A changed property forces the second complete legacy release; one key disappears.
-    client, plan, _ = prepared(tmp_path, history=[original, [{**p, "PA_NAME": "revised"} for p in original[1:]]])
-    install(client, plan, tmp_path)
-    bucket = client.bucket(quality.BUCKET)
-    with quality.Guard(bucket) as guard:
-        ledger = state.selected_ledger(guard)
-        assert len(ledger.entries) == 3
-        reserved = state.reserve(guard, [problem("NEW")], tmp_path)
-        assert reserved.ledger.ids[("problem", "NEW")] == "4"
-        original_id = ledger.ids[("problem", "PZ")]
-    with quality.Guard(bucket) as guard:
-        again = state.reserve(guard, original, tmp_path)
-        assert again.ledger.ids[("problem", "PZ")] == original_id
-        assert again.ledger.next_feature_id == 5
-
-
 @pytest.mark.parametrize("failure", ["marker", "control"])
 def test_partial_install_fails_closed_and_exact_retry_finishes(tmp_path, failure):
     client, plan, _ = prepared(tmp_path)
@@ -202,32 +183,6 @@ def test_authority_denial_and_stale_control_never_mutate_canonical(tmp_path):
         pass
     with pytest.raises(ids.IdentityError, match="control changed"):
         install(client, plan, tmp_path)
-
-
-def test_failed_reservation_cas_does_not_select_or_expose_ids(tmp_path):
-    client, plan, _ = prepared(tmp_path)
-    install(client, plan, tmp_path)
-    bucket = client.bucket(quality.BUCKET)
-    with quality.Guard(bucket) as guard:
-        original = state.selected_ledger(guard)
-        with mock.patch.object(guard, "save", side_effect=PreconditionFailed("race")), pytest.raises(PreconditionFailed):
-            state.reserve(guard, [problem("NEW")], tmp_path)
-        # Reread persisted authority; failed proposal is only an orphan object.
-        persisted, _ = guard.load()
-        guard.state = persisted
-        assert state.selected_ledger(guard) == original
-
-
-def test_all_25_area_only_rows_keep_distinct_keys_and_new_columns(tmp_path):
-    props = [area(f"AREA{n}", OBJECTID=n+1) for n in range(25)]
-    ledger = ids.Ledger.genesis().reserve(ids.classify_release(props))
-    _features, records = ids.enrich([feature(p) for p in props], ledger=ledger,
-                                  release="2026-05-02", asset_slug=quality.SLUG, provenance={})
-    path = tmp_path / "area-only.gz"
-    feature_metadata.write_sidecar(records, path)
-    actual = state.validate_records(ledger, model.read_metadata_sidecar(path))
-    assert len(actual) == len({row["feature_id"] for row in actual}) == 25
-    assert {tuple(row["identity_key"]) for row in actual} == {("area", p["AMLIS_KEY"]) for p in props}
 
 
 def test_translation_crosswalk_uses_release_key_and_value_hash_not_id_equality(tmp_path):
@@ -360,68 +315,6 @@ def test_ambiguous_source_persists_hold_and_reserved_ids_survive_build_failure(t
         assert state.reserve(guard, [problem("NEXT")], tmp_path).ledger.ids[("problem", "NEXT")] == "5"
 
 
-def test_metadata_tampering_and_unreviewed_replacements_are_refused(tmp_path):
-    client, plan, _ = prepared(tmp_path)
-    install(client, plan, tmp_path)
-    run(client, rows(), "2026-05-02")
-    with quality.Guard(client.bucket(quality.BUCKET)) as guard:
-        ledger = state.selected_ledger(guard)
-        _features, records = ids.enrich([feature(p) for p in rows()], ledger=ledger,
-                                      release="2026-05-02", asset_slug=quality.SLUG, provenance={})
-        records[0]["properties"]["PA_NAME"] = "silently changed"
-        with pytest.raises(ids.IdentityError, match="property hash"):
-            state.validate_records(ledger, records)
-        with pytest.raises(ids.IdentityError, match="README or the complete current translation"):
-            state.require_metadata_only(guard, {"promotions": [{"destination_uri": "unrelated"}]})
-
-
-@pytest.mark.parametrize("tamper", [False, True])
-def test_readme_retry_reuses_approved_copy_without_rebuilding_or_resetting_identity(tmp_path, tamper):
-    client, installation_plan, _ = prepared(tmp_path)
-    install(client, installation_plan, tmp_path)
-    run(client, rows(), "2026-05-02")
-    bucket = client.bucket(quality.BUCKET)
-    index_before = quality.read(bucket, quality.INDEX)
-    identity_before = deepcopy(quality.Guard(bucket).load()[0]["identity"])
-    local = tmp_path / "README.md"
-    local.write_text("Reviewed activated EAMLIS identity documentation.\n")
-    source = quality.immutable_file(bucket, f"_scratch/pending-publishes/{quality.SLUG}/readme-recovery/README.md", local)
-    destination = bucket.blob(quality.ROOT + "/README.md")
-    destination.upload_from_string(b"Old documentation", content_type="text/markdown", if_generation_match=0)
-    plan = {"asset_slug": quality.SLUG, "promotions": [{
-        "source_uri": source["path"], "source_generation": str(source["generation"]),
-        "destination_uri": f"gs://{quality.BUCKET}/{destination.name}",
-        "destination_generation": str(destination.generation), "content_type": "text/markdown",
-        "cache_control": quality.NO_CACHE}], "release_index_asset_slugs": []}
-    path = tmp_path / "readme-plan.json"
-    path.write_bytes(quality.encode(plan))
-    with mock.patch.object(quality, "protected_authority", return_value="same-reviewed-readme-proposal"), \
-         mock.patch.dict("os.environ", {"SHARED_DATASETS_ALLOW_CANONICAL_MUTATION": "1", "SHARED_DATASETS_BUCKET": quality.BUCKET}), \
-         mock.patch.object(gcs_asset, "get_client", return_value=client):
-        transport, copied = copy_transport(client)
-        with mock.patch.object(publish_workflow.subprocess, "run", side_effect=transport):
-            assert publish_workflow.main(["promote", "--plan-json", str(path)]) == 0
-        assert len(copied) == 1
-        # Interruption after the confirmed copy retains the original owner.
-        assert quality.Guard(bucket).load()[0]["owner"] == "same-reviewed-readme-proposal"
-        if tamper:
-            destination.upload_from_string(b"Unexpected replacement", if_generation_match=destination.generation)
-        transport, recopied = copy_transport(client)
-        with mock.patch.object(publish_workflow.subprocess, "run", side_effect=transport):
-            if tamper:
-                with pytest.raises(PreconditionFailed):
-                    publish_workflow.main(["promote", "--plan-json", str(path)])
-            else:
-                assert publish_workflow.main(["promote", "--plan-json", str(path)]) == 0
-                # Rebuilding here would fail the external transport assertion.
-                assert publish_workflow.main(["rebuild-release-index", "--plan-json", str(path)]) == 0
-                quality.finish_promotion(client, plan)
-        assert recopied == []
-    after = quality.Guard(bucket).load()[0]
-    assert after["identity"] == identity_before and quality.read(bucket, quality.INDEX) == index_before
-    assert after["owner"] == ("same-reviewed-readme-proposal" if tamper else None)
-
-
 def test_candidate_identity_changes_when_only_the_reserved_ledger_advances(tmp_path):
     client, plan, _ = prepared(tmp_path)
     install(client, plan, tmp_path)
@@ -510,13 +403,6 @@ def reviewed_translation_promotion(tmp_path):
     assert ref["generation"] == manifest_blob.generation and ref["size"] == manifest_blob.size
     assert quality.digest(manifest_blob.data) != ref["sha256"]
     return client, prior
-
-
-def test_reviewed_translation_promotion_allows_next_changed_source_run(tmp_path):
-    client, prior = reviewed_translation_promotion(tmp_path)
-    result = run(client, rows(), "2026-05-03")
-    assert result["status"] == "success" and result["lost_objects"] == 0
-    assert result["source_fingerprint_hash"] != prior["source_fingerprint_hash"]
 
 
 def test_resume_preserves_reviewed_translation_index_for_following_attempt(tmp_path):

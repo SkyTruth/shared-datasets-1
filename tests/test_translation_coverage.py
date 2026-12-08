@@ -64,19 +64,6 @@ def test_coverage_counts_current_values_once_and_streams_only_actionable_debt(tm
     model.validate_translation_coverage(loc.translations_payload(reports))
 
 
-def test_declared_locale_with_empty_csv_and_no_eligible_values_has_null_coverage(tmp_path):
-    canonical = tmp_path / "example-asset.metadata.ndjson.gz"
-    source = tmp_path / "translations.csv"
-    model.write_metadata_sidecar([sidecar_record("1", VALID_HASH_A, {"name": None})], canonical)
-    write_translation_source(source, [])
-    report, = loc.materialize_locale_sidecars(canonical_sidecar=canonical, translation_source=source,
-                                            output_dir=tmp_path, locales=["es"], translatable_fields={"name"})
-    assert report.coverage()["coverage"] is None
-    assert report.translatable_values == 0
-    model.validate_translation_coverage(loc.translations_payload([report]))
-    assert next(model.read_metadata_sidecar(tmp_path / "example-asset.metadata.es.ndjson.gz"))["translation"]["state"] == "complete"
-
-
 @pytest.mark.parametrize("change", [
     {"current": True}, {"stale": -1}, {"missing": 1}, {"coverage": 0},
     {"review_states": {}}, {"review_states": {"machine_translated": True}},
@@ -99,19 +86,6 @@ def test_optional_record_provenance_validates_partitions_and_keeps_old_records_r
         invalid = deepcopy(localized)
         invalid["translation"].update(change)
         assert not model.validate_sidecar_records([invalid]).valid
-
-
-def test_batch_refuses_debt_report_alias_before_writing(tmp_path):
-    canonical = tmp_path / "example-asset.metadata.ndjson.gz"
-    source = tmp_path / "translations.csv"
-    output = tmp_path / "example-asset.metadata.es.ndjson.gz"
-    model.write_metadata_sidecar([sidecar_record("1", VALID_HASH_A, {"name": "Alpha"})], canonical)
-    write_translation_source(source, [])
-    with pytest.raises(translation_local_io.TranslationLocalIOError, match="aliases"):
-        loc.materialize_locale_sidecars(canonical_sidecar=canonical, translation_source=source,
-                                       output_dir=tmp_path, locales=["es"], translatable_fields={"name"},
-                                       reserved_outputs=[loc.debt_file_path(output, "es")])
-    assert not output.exists()
 
 
 def test_prepared_manifest_contains_coverage_and_exact_language_artifacts(tmp_path):

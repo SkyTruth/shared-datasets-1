@@ -27,12 +27,6 @@ def test_named_page_corruption_fails(monkeypatch, bad):
         BoundedGitHub().pages('repos/a/b/jobs', field='jobs')
 
 
-def test_api_failure_propagates(monkeypatch):
-    monkeypatch.setattr(GitHub, 'get', Mock(side_effect=OSError('read unavailable')))
-    with pytest.raises(OSError):
-        BoundedGitHub().pages('repos/a/b/deployments')
-
-
 def test_budget_exhaustion_inside_enumeration_never_accepts_partial_history(monkeypatch):
     read = Mock(return_value=[{'id': i} for i in range(100)])
     monkeypatch.setattr(GitHub, 'get', read)

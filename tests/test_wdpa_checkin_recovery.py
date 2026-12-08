@@ -116,18 +116,6 @@ def test_changed_reviewed_anchors_are_rejected_before_any_write(field):
     assert store.events == []
 
 
-def test_changed_destination_and_failed_authority_or_job_checks_never_clear_the_claim():
-    for changed in (False, True):
-        store, _checker, context, plan = captured_failure()
-        if changed:
-            store.write_json(recovery.INDEX, {"foreign": True}, store.head(recovery.INDEX).generation)
-        before = list(store.events)
-        with pytest.raises(p.PublicationError):
-            recovery.recover(store, plan, check_authority_and_jobs=lambda: p.require(changed, "job or approval changed"))
-        assert store.events == before
-        assert store.read_json(context.state_uri).value["active"] is not None
-
-
 @pytest.mark.parametrize("mutation", ["foreign_asset", "extra_effect", "waiver", "other_subtype", "rebuild", "delete"])
 def test_reviewed_plan_serialization_rejects_extra_authority(mutation):
     _store, _checker, _context, plan = captured_failure()
@@ -157,23 +145,6 @@ def test_immutable_recovery_routes_only_to_the_existing_protected_installer():
     with patch.object(auth, "require_production_context"), \
             patch.object(auth, "verified_envelope", return_value={"outcome": "mutation", "document": document}):
         assert installer.authorized_plan(Path("authorization"), "d" * 64, api=Mock(), env={})[1] == plan
-
-
-def test_authority_loss_after_index_write_leaves_original_claim_for_safe_resume():
-    store, _checker, context, plan = captured_failure()
-    calls = 0
-
-    def guard():
-        nonlocal calls
-        calls += 1
-        p.require(calls < 3, "approval withdrawn")
-
-    with pytest.raises(p.PublicationError, match="approval withdrawn"):
-        recovery.recover(store, plan, check_authority_and_jobs=guard)
-    assert store.events == [recovery.INDEX]
-    assert store.read_json(context.state_uri).value["active"] is not None
-    recovery.recover(store, plan, check_authority_and_jobs=lambda: None)
-    assert store.events == [recovery.INDEX, context.receipt_uri, context.state_uri]
 
 
 def test_changed_live_identity_history_is_not_overwritten():

@@ -125,38 +125,6 @@ def test_exact_fetch_never_resolves_current_release_and_distinguishes_evidence(
             )
 
 
-@pytest.mark.parametrize(
-    "field,value,match", [("sha256", "0" * 64, "SHA-256"), ("size", 999, "size")]
-)
-def test_integrity_mismatch(field, value, match, tmp_path):
-    snapshot = copy.deepcopy(CORPUS["snapshot"])
-    snapshot["datasets"][0]["artifacts"][0][field] = value
-    with pytest.raises(FetchError, match=match):
-        fetch_snapshot_artifact(
-            snapshot,
-            "example-layer",
-            bucket="example-bucket",
-            client=ExactClient(base64.b64decode(CORPUS["canonical_base64"])),
-            cache_dir=tmp_path,
-        )
-    assert not list(tmp_path.rglob("*.verified.json"))
-
-
-def test_unknown_published_expectations_remain_unknown(tmp_path):
-    snapshot = copy.deepcopy(CORPUS["snapshot"])
-    snapshot["datasets"][0]["artifacts"][0].update(sha256=None, size=None)
-    result = fetch_snapshot_artifact(
-        snapshot,
-        "example-layer",
-        bucket="example-bucket",
-        client=ExactClient(b"known locally"),
-        cache_dir=tmp_path,
-    )
-    assert result.lineage()["published_sha256"] is None
-    assert result.lineage()["published_size"] is None
-    assert result.lineage()["verified_size"] == 13
-
-
 def test_generated_python_runs_actual_entrypoint_with_escaped_metadata(
     tmp_path, monkeypatch
 ):

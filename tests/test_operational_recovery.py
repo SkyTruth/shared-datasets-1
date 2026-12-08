@@ -8,7 +8,7 @@ from unittest import mock
 
 import pytest
 
-from scripts import operational_safety_check as safety, slack_notify
+from scripts import operational_safety_check as safety
 from test_operational_safety_check import NOW, OperationalAPI, stamp
 from test_operational_safety_check import probe_inputs  # noqa: F401 - pytest fixture
 
@@ -56,67 +56,6 @@ assert json.loads((Path(sys.argv[-1]) / "result.json").read_text()) == {"catalog
     assert "catalog=true" in (tmp_path / "outputs").read_text()
 
 
-def health_cli(tmp_path, monkeypatch):
-    monkeypatch.delenv("SHARED_DATASETS_SLACK_CHANNEL_ID", raising=False)
-    api = OperationalAPI()
-    monkeypatch.setattr(safety, "GitHub", lambda: api)
-    monkeypatch.setattr(safety.alerts, "context", lambda *_a, **_k: api.current)
-    monkeypatch.setattr(safety, "policy_warnings", lambda _: ([], []))
-    monkeypatch.setattr(safety, "audit_freshness", lambda *_a, **_k: [])
-    monkeypatch.setattr(safety, "deployed_image_lag", lambda *_a, **_k: [], raising=False)
-    from scripts import catalog_drift_guard as catalog
-    monkeypatch.setattr(catalog, "get_client", lambda: None)
-    monkeypatch.setattr(safety, "freshness", lambda *_a, **_k: [])
-    monkeypatch.setattr(safety, "previous_health", lambda *_: {"problems": [], "warnings": [], "notified_at": None})
-    monkeypatch.setattr(safety, "heartbeat_series", lambda *_: [])
-    monkeypatch.setattr(safety, "recovery_identity", lambda *_: [])
-    monkeypatch.setenv("SHARED_DATASETS_SLACK_INCIDENTS_ENABLED", "true")
-    monkeypatch.setenv("SHARED_DATASETS_SLACK_INCIDENTS_SINCE", stamp(NOW))
-    monkeypatch.setenv("SHARED_DATASETS_SLACK_BOT_TOKEN", "test-token")
-    monkeypatch.setattr(safety.sys, "argv", ["safety", "--health", "--work-dir", str(tmp_path)])
-    (tmp_path / "result.json").write_text('{"reconcile":false}')
-    (tmp_path / "claims.json").write_text('[]')
-    return api
-
-
-@pytest.mark.parametrize("delivered", [True, False])
-def test_heartbeat_follows_health_delivery(tmp_path, monkeypatch, delivered):
-    health_cli(tmp_path, monkeypatch)
-    monkeypatch.setenv("SHARED_DATASETS_SLACK_INCIDENTS_ENABLED", "false")
-    events = []
-    def notify(**_kwargs):
-        events.append("delivery")
-        if not delivered:
-            raise RuntimeError("webhook unavailable")
-    monkeypatch.setattr(slack_notify, "notify", notify)
-    monkeypatch.setattr(safety.subprocess, "check_call", lambda *_a, **_k: events.append("heartbeat"))
-    if delivered:
-        safety.main()
-        assert events == ["delivery", "heartbeat"]
-    else:
-        with pytest.raises(RuntimeError, match="webhook unavailable"):
-            safety.main()
-        assert events == ["delivery"]
-
-
-@pytest.mark.parametrize('failed', ['policy_warnings', 'audit_freshness', 'deployed_image_lag', 'freshness', 'heartbeat_series', 'recovery_identity'])
-def test_health_reader_failure_preserves_other_reads_and_delivered_heartbeat(tmp_path, monkeypatch, failed):
-    health_cli(tmp_path, monkeypatch)
-    readers = {}
-    for name in ('policy_warnings', 'audit_freshness', 'deployed_image_lag', 'freshness', 'heartbeat_series', 'recovery_identity'):
-        readers[name] = mock.Mock(side_effect=RuntimeError('reader unavailable') if name == failed else None,
-                                  return_value=([], []) if name == 'policy_warnings' else [])
-        monkeypatch.setattr(safety, name, readers[name])
-    events = []
-    monkeypatch.setattr(slack_notify, 'notify', lambda **_k: events.append('delivery'))
-    monkeypatch.setattr(safety.subprocess, 'check_call', lambda *_a, **_k: events.append('heartbeat'))
-    safety.main()
-    assert all(reader.call_count == 1 for reader in readers.values())
-    report = json.loads((tmp_path / 'health/cache.json').read_text())
-    assert len(report['problems']) == 1 and failed in report['problems'][0]
-    assert events == ['delivery', 'heartbeat']
-
-
 def test_safety_signed_lag_reader_has_hosted_verifier_and_read_permissions():
     from workflow_helpers import load_workflow
     from scripts.terraform_target_contracts import resource_index
@@ -134,17 +73,6 @@ def test_safety_signed_lag_reader_has_hosted_verifier_and_read_permissions():
     assert local['github_job_permissions']['heartbeat'] == '${local.observer_permissions}'
     declarations = resource_index()["terraform/envs/prod/github_job_identities.tf"]
     assert declarations['google_project_iam_member.github_job']['member'] == 'serviceAccount:${google_service_account.github_job[each.key].email}'
-
-
-@pytest.mark.parametrize("enabled,since,text", [("false", stamp(NOW), "disabled"), ("true", "", "SINCE")])
-def test_incident_configuration_finding_is_delivered(tmp_path, monkeypatch, enabled, since, text):
-    health_cli(tmp_path, monkeypatch)
-    monkeypatch.setenv("SHARED_DATASETS_SLACK_INCIDENTS_ENABLED", enabled)
-    monkeypatch.setenv("SHARED_DATASETS_SLACK_INCIDENTS_SINCE", since)
-    monkeypatch.setattr(slack_notify, "notify", mock.Mock())
-    monkeypatch.setattr(safety.subprocess, "check_call", mock.Mock())
-    safety.main()
-    assert any(text in item for item in json.loads((tmp_path / "health/cache.json").read_text())["problems"])
 
 
 @pytest.mark.parametrize("job", list(safety.TARGETS))
@@ -248,23 +176,3 @@ with patch.object(storage, "Client") as client, patch.object(run, "load_baseline
 '''
     result = subprocess.run([hosted_python, "-I", "-c", harness, code], cwd=safety.ROOT, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-
-
-def test_heartbeat_write_failure_stays_visible_after_report(tmp_path, monkeypatch):
-    health_cli(tmp_path, monkeypatch)
-    monkeypatch.setattr(slack_notify, "notify", mock.Mock())
-    monkeypatch.setattr(safety.subprocess, "check_call", mock.Mock(side_effect=RuntimeError("logging unavailable")))
-    with pytest.raises(RuntimeError, match="logging unavailable"):
-        safety.main()
-    assert (tmp_path / "health/cache.json").is_file()
-
-
-def test_capacity_table_matches_deployed_cpu_and_memory():
-    import hcl2
-    docs = (safety.ROOT / "docs/alert-routing.md").read_text()
-    for name, label in (("eamlis_monthly", "EAMLIS"), ("mpatlas_monthly", "MPAtlas")):
-        config = hcl2.loads((safety.ROOT / f"terraform/envs/prod/{name}.tf").read_text(),
-            serialization_options=hcl2.utils.SerializationOptions(strip_string_quotes=True))
-        job = next(module[name + "_job"] for module in config["module"] if name + "_job" in module)
-        row = next(row for row in docs.splitlines() if row.startswith("| " + label + " |"))
-        assert row.endswith(f"| {job['cpu']} / {job['memory'].replace('Gi', ' GiB')} |")

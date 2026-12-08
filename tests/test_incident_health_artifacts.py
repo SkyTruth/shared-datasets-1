@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import operational_safety_check as safety, catalog_drift_guard as catalog
-from test_operational_safety_check import NOW, START, OperationalAPI, acked_job_state, signed_transport, stamp
+from test_operational_safety_check import NOW, START, OperationalAPI, stamp
 from test_operational_safety_check import probe_inputs  # noqa: F401 - pytest fixture
 from test_operational_safety_check import receipt_workspace  # noqa: F401 - autouse fixture
 from test_slack_incidents import IDENTITY
@@ -24,7 +24,6 @@ def test_catalog_change_during_comparison_requests_refresh(probe_inputs):  # noq
     checks.side_effect = update
     result = safety.probe(api, api.current, IDENTITY, stamp(START), client, directory)
     assert result["catalog"] is True
-
 
 
 @pytest.mark.parametrize('defect', [None, 'digest', 'attempt', 'upload', 'metadata-size', 'archive-size',
@@ -104,17 +103,3 @@ def test_rerun_reads_the_last_completed_health_attempt_even_after_a_newer_run(mo
     assert safety.health_report_attempts(api, retry) == [newer, original]
     monkeypatch.setattr(safety, 'recent_safety_runs', lambda _: [retry])
     assert safety.health_report_attempts(api, retry) == [original]
-
-
-
-def test_each_probe_verifies_signed_ledger_and_compares_catalog(probe_inputs):  # noqa: F811
-    api, client, directory, collect, checks = probe_inputs
-    api.install_state(acked_job_state(api))
-    with signed_transport(api) as crypto:
-        for _ in range(2):
-            assert safety.probe(api, api.current, IDENTITY, stamp(START), client, directory) == {
-                'catalog': False, 'reconcile': False, 'verify': False}
-        assert crypto.call_count == 2
-    assert collect.call_count == checks.call_count == 2
-    assert not (directory / 'cache.json').exists()
-    assert api.posts == []

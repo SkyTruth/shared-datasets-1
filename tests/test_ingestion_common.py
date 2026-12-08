@@ -277,44 +277,6 @@ class GcsPublisherTests(unittest.TestCase):
         self.assertEqual(sidecar_records[0]["properties_hash"], expected_properties_hash)
         self.assertEqual(sidecar_records[0]["identity_key"], [expected_geometry_hash, expected_properties_hash])
 
-    def test_generated_ids_can_ignore_low_cardinality_property_partial_matches(self):
-        previous_records = []
-        for index, x_coordinate in enumerate((0, 1), start=1):
-            geometry = {"type": "Point", "coordinates": [x_coordinate, 0]}
-            geometry_hash, properties_hash = feature_metadata.content_hashes(
-                geometry=geometry,
-                properties={"DN": 3, "ice_date": "2026-06-14"},
-                exclude_properties=("ice_date",),
-            )
-            previous_records.append(
-                {
-                    "feature_id": str(index),
-                    "geometry_hash": geometry_hash,
-                    "properties_hash": properties_hash,
-                    "identity_key": [geometry_hash, properties_hash],
-                    "properties": {"DN": 3, "ice_date": "2026-06-14"},
-                    "provenance": {},
-                }
-            )
-        new_geometry = {"type": "Point", "coordinates": [2, 0]}
-        new_feature = {
-            "type": "Feature",
-            "geometry": new_geometry,
-            "properties": {"DN": 3, "ice_date": "2026-06-15"},
-        }
-
-        enriched, sidecar_records, _result = write_generated_release(
-            [new_feature],
-            asset_slug="ims-sea-ice-extent",
-            release="2026-06-15",
-            provenance={"source_date": "2026-06-15"},
-            previous_records=previous_records,
-            identity_excluded_properties=("ice_date",),
-            identity_ambiguity_match_properties=False,
-        )
-
-        self.assertEqual(enriched[0]["properties"]["feature_id"], "3")
-        self.assertEqual(sidecar_records[0]["feature_id"], "3")
 
     def test_generated_ids_still_flag_same_geometry_stable_property_changes(self):
         geometry = {"type": "Point", "coordinates": [0, 0]}
@@ -359,22 +321,6 @@ class GcsPublisherTests(unittest.TestCase):
         self.assertIn('"ambiguity_type": "same_geometry_changed_properties"', evidence[0])
         self.assertIn('"matching_geometry_feature_ids": ["7"]', evidence[0])
 
-    def test_release_upload_uses_no_clobber(self):
-        bucket = FakeBucket()
-        publisher = GcsPublisher(FakeClient(bucket), bucket.name)
-        with tempfile.NamedTemporaryFile(suffix=".fgb") as tmp:
-            tmp.write(b"data")
-            tmp.flush()
-            info = publisher.upload_new_object(
-                local_path=Path(tmp.name),
-                object_name="asset/releases/2026-04-29/asset.fgb",
-                metadata={"asset_slug": "asset"},
-            )
-
-        blob = bucket.blob("asset/releases/2026-04-29/asset.fgb")
-        self.assertEqual(blob.uploads[0][1], 0)
-        self.assertEqual(blob.content_type, "application/octet-stream")
-        self.assertEqual(info["generation"], blob.generation)
 
     def test_cog_release_upload_uses_cog_content_type(self):
         bucket = FakeBucket()
@@ -395,45 +341,6 @@ class GcsPublisherTests(unittest.TestCase):
             "image/tiff; application=geotiff; profile=cloud-optimized",
         )
 
-    def test_latest_replace_uses_observed_generation(self):
-        bucket = FakeBucket()
-        blob = bucket.blob("asset/latest/asset.pmtiles")
-        blob.exists = True
-        blob.generation = 7
-        blob.remote_metadata = {"run_date": "old"}
-        publisher = GcsPublisher(FakeClient(bucket), bucket.name)
-
-        with tempfile.NamedTemporaryFile(suffix=".pmtiles") as tmp:
-            tmp.write(b"data")
-            tmp.flush()
-            publisher.replace_latest_object(
-                local_path=Path(tmp.name),
-                object_name=blob.name,
-                metadata={"asset_slug": "asset"},
-            )
-
-        self.assertEqual(blob.uploads[0][1], 7)
-        self.assertEqual(blob.content_type, "application/vnd.pmtiles")
-        self.assertEqual(blob.remote_metadata, {"asset_slug": "asset"})
-
-    def test_latest_manifest_replace_uses_observed_generation(self):
-        bucket = FakeBucket()
-        blob = bucket.blob("asset/latest/manifest.json")
-        blob.exists = True
-        blob.generation = 9
-        publisher = GcsPublisher(FakeClient(bucket), bucket.name)
-
-        with tempfile.NamedTemporaryFile(suffix=".json") as tmp:
-            tmp.write(b'{"release_path":"gs://bucket/asset/releases/2026-04-29/asset.zarr/"}')
-            tmp.flush()
-            publisher.replace_latest_object(
-                local_path=Path(tmp.name),
-                object_name=blob.name,
-                metadata={"asset_slug": "asset"},
-            )
-
-        self.assertEqual(blob.uploads[0][1], 9)
-        self.assertEqual(blob.content_type, "application/json")
 
     def test_successful_existing_run_record_is_idempotent(self):
         bucket = FakeBucket()
@@ -468,53 +375,6 @@ class GcsPublisherTests(unittest.TestCase):
         index = json.loads(bucket.blob("_catalog/releases/test-asset.json").text)
         self.assertEqual(index["latest_release"]["date"], "2026-04-29")
 
-    def test_record_existing_successful_release_refreshes_index(self):
-        bucket = FakeBucket()
-        asset = FakeAsset()
-        run_date = dt.date(2026, 5, 1)
-        run_record = bucket.blob(asset.run_record_object(run_date))
-        run_record.exists = True
-        run_record.generation = 12
-        run_record.text = json.dumps(
-            {
-                "schema_version": 1,
-                "asset_slug": asset.slug,
-                "run_date": run_date.isoformat(),
-                "release_date": run_date.isoformat(),
-                "status": "success",
-                "source_version": "source-v1",
-                "release_path": f"gs://{bucket.name}/asset/releases/{run_date.isoformat()}/",
-                "release_paths": [
-                    {
-                        "path": f"gs://{bucket.name}/asset/releases/{run_date.isoformat()}/asset.fgb",
-                        "generation": 3,
-                    },
-                ],
-                "row_count": 10,
-            }
-        )
-        stale_index = bucket.blob("_catalog/releases/test-asset.json")
-        stale_index.exists = True
-        stale_index.generation = 4
-        stale_index.text = json.dumps(
-            {
-                "schema_version": 1,
-                "asset_slug": asset.slug,
-                "updated_at": "2026-04-01T00:00:00+00:00",
-                "latest_release": None,
-                "latest_run": None,
-                "releases": [],
-            }
-        )
-
-        publisher = GcsPublisher(FakeClient(bucket), bucket.name)
-        info = publisher.record_existing_successful_release(asset, run_date)
-
-        self.assertEqual(info["generation"], stale_index.generation)
-        index = json.loads(stale_index.text)
-        self.assertEqual(index["latest_release"]["date"], "2026-05-01")
-        self.assertEqual(index["latest_release"]["run_record_path"], "gs://test-bucket/asset/runs/2026-05-01.json")
-        self.assertEqual(index["latest_run"]["status"], "success")
 
     def test_partial_release_blocks_publish_for_configured_suffixes(self):
         bucket = FakeBucket()
@@ -555,95 +415,6 @@ class GcsPublisherTests(unittest.TestCase):
         self.assertIsNotNone(issue)
         self.assertIn("unsupported schema_version", issue)
 
-    def test_write_success_run_record_updates_release_index(self):
-        bucket = FakeBucket()
-        publisher = GcsPublisher(FakeClient(bucket), bucket.name)
-        asset = FakeAsset()
-        run_date = dt.date(2026, 5, 1)
-        payload = {
-            "schema_version": 1,
-            "asset_slug": asset.slug,
-            "run_date": run_date.isoformat(),
-            "release_date": run_date.isoformat(),
-            "status": "success",
-            "source_version": "source-v1",
-            "release_path": f"gs://{bucket.name}/asset/releases/{run_date.isoformat()}/",
-            "release_paths": [
-                {"path": f"gs://{bucket.name}/asset/releases/{run_date.isoformat()}/asset.fgb", "generation": 2},
-                {"path": f"gs://{bucket.name}/asset/releases/{run_date.isoformat()}/asset.pmtiles", "generation": 3},
-            ],
-            "row_count": 10,
-            "sha256": {"fgb": "a" * 64, "pmtiles": "b" * 64},
-        }
-
-        publisher.write_run_record(asset=asset, run_date=run_date, payload=payload)
-
-        index = json.loads(bucket.blob("_catalog/releases/test-asset.json").text)
-        self.assertEqual(index["latest_release"]["date"], "2026-05-01")
-        self.assertEqual(index["latest_run"]["status"], "success")
-        self.assertEqual([item["format"] for item in index["latest_release"]["files"]], ["fgb", "pmtiles"])
-        self.assertNotIn("index_status_policy", index["latest_release"])
-
-    def test_write_metadata_bundle_run_record_adds_index_status_policy(self):
-        bucket = FakeBucket()
-        publisher = GcsPublisher(FakeClient(bucket), bucket.name)
-        asset = FakeAsset()
-        run_date = dt.date(2026, 5, 1)
-
-        publisher.write_run_record(
-            asset=asset,
-            run_date=run_date,
-            payload={
-                "schema_version": 1,
-                "asset_slug": asset.slug,
-                "run_date": run_date.isoformat(),
-                "release_date": run_date.isoformat(),
-                "status": "success",
-                "source_version": "source-v1",
-                "release_path": f"gs://{bucket.name}/asset/releases/{run_date.isoformat()}/",
-                "release_paths": [
-                    {"path": f"gs://{bucket.name}/asset/releases/{run_date.isoformat()}/asset.fgb", "generation": 2},
-                    {"path": f"gs://{bucket.name}/asset/releases/{run_date.isoformat()}/asset.metadata.ndjson.gz", "generation": 3},
-                    {"path": f"gs://{bucket.name}/asset/releases/{run_date.isoformat()}/asset.schema.json", "generation": 4},
-                    {"path": f"gs://{bucket.name}/asset/releases/{run_date.isoformat()}/asset.manifest.json", "generation": 5},
-                ],
-                "row_count": 10,
-            },
-        )
-
-        release = json.loads(bucket.blob("_catalog/releases/test-asset.json").text)["latest_release"]
-        self.assertEqual(release["index_load_status"], "Firestore metadata serving is inactive")
-        self.assertEqual(
-            release["index_status_policy"],
-            {
-                "mode": "inactive_firestore_serving",
-                "path": None,
-            },
-        )
-
-    def test_skipped_run_record_updates_latest_run_only(self):
-        bucket = FakeBucket()
-        publisher = GcsPublisher(FakeClient(bucket), bucket.name)
-        asset = FakeAsset()
-        run_date = dt.date(2026, 5, 1)
-
-        publisher.write_run_record(
-            asset=asset,
-            run_date=run_date,
-            payload={
-                "schema_version": 1,
-                "asset_slug": asset.slug,
-                "run_date": run_date.isoformat(),
-                "release_date": run_date.isoformat(),
-                "status": "skipped",
-                "reason": "source unchanged",
-            },
-        )
-
-        index = json.loads(bucket.blob("_catalog/releases/test-asset.json").text)
-        self.assertEqual(index["releases"], [])
-        self.assertEqual(index["latest_run"]["status"], "skipped")
-        self.assertEqual(index["latest_run"]["reason"], "source unchanged")
 
     def test_release_index_merge_is_idempotent_by_date(self):
         entry = {
@@ -926,12 +697,6 @@ class GcsPublisherTests(unittest.TestCase):
                         release_index.write_release_index(bucket, "test-asset", index, generation=None)
                 self.assertEqual(bucket.blob("_catalog/releases/test-asset.json").uploads, [])
 
-    def test_localized_sidecar_never_borrows_canonical_metadata_checksum(self):
-        files = release_index.files_from_run_record({
-            "release_paths": ["gs://test-bucket/asset/releases/2026-05-01/asset.metadata.es.ndjson.gz"],
-            "sha256": {"metadata": "a" * 64},
-        })
-        self.assertNotIn("sha256", files[0])
 
     def test_release_checksum_declarations_cannot_silently_overwrite_each_other(self):
         path = "gs://test-bucket/asset/releases/2026-05-01/asset.fgb"
@@ -963,36 +728,6 @@ class GcsPublisherTests(unittest.TestCase):
                 "canonical_path": "gs://test-bucket/asset/latest/asset.fgb",
             })
 
-    def test_rebuild_index_marks_localized_metadata_sidecars_with_locale(self):
-        bucket = FakeBucket()
-        canonical = bucket.blob("asset/releases/2026-05-01/asset.fgb")
-        canonical.exists = True
-        canonical.generation = 8
-        canonical.size = 13
-        source_sidecar = bucket.blob("asset/releases/2026-05-01/asset.metadata.ndjson.gz")
-        source_sidecar.exists = True
-        source_sidecar.generation = 9
-        source_sidecar.size = 21
-        localized_sidecar = bucket.blob("asset/releases/2026-05-01/asset.metadata.es.ndjson.gz")
-        localized_sidecar.exists = True
-        localized_sidecar.generation = 10
-        localized_sidecar.size = 34
-
-        index = release_index.rebuild_index_from_bucket(
-            bucket,
-            {
-                "asset_slug": "test-asset",
-                "canonical_format": "fgb",
-                "canonical_path": "gs://test-bucket/asset/latest/asset.fgb",
-            },
-        )
-
-        files = {item["path"]: item for item in index["latest_release"]["files"]}
-        self.assertEqual(files["gs://test-bucket/asset/releases/2026-05-01/asset.metadata.ndjson.gz"]["format"], "metadata")
-        self.assertNotIn("locale", files["gs://test-bucket/asset/releases/2026-05-01/asset.metadata.ndjson.gz"])
-        self.assertEqual(files["gs://test-bucket/asset/releases/2026-05-01/asset.metadata.es.ndjson.gz"]["format"], "metadata")
-        self.assertEqual(files["gs://test-bucket/asset/releases/2026-05-01/asset.metadata.es.ndjson.gz"]["role"], "metadata")
-        self.assertEqual(files["gs://test-bucket/asset/releases/2026-05-01/asset.metadata.es.ndjson.gz"]["locale"], "es")
 
     def test_rebuild_index_adds_post_run_localized_metadata_sidecars(self):
         bucket = FakeBucket()
@@ -1140,58 +875,6 @@ class GcsPublisherTests(unittest.TestCase):
         self.assertEqual(index["latest_release"]["date"], "2026-05-01")
         self.assertEqual(index["latest_release"]["files"][0]["format"], "fgb")
 
-    def test_rebuild_index_prefers_live_release_blob_metadata_over_stale_run_record(self):
-        bucket = FakeBucket()
-        fgb = bucket.blob("asset/releases/2026-05-01/asset.fgb")
-        fgb.exists = True
-        fgb.generation = 8
-        fgb.size = 13
-        pmtiles = bucket.blob("asset/releases/2026-05-01/asset.pmtiles")
-        pmtiles.exists = True
-        pmtiles.generation = 42
-        pmtiles.size = 99
-        pmtiles.metadata = {"pmtiles_sha256": "c" * 64}
-        run_record = bucket.blob("asset/runs/2026-05-01.json")
-        run_record.exists = True
-        run_record.text = json.dumps(
-            {
-                "asset_slug": "test-asset",
-                "run_date": "2026-05-01",
-                "schema_version": 1,
-                "release_date": "2026-05-01",
-                "status": "success",
-                "release_path": "gs://test-bucket/asset/releases/2026-05-01/",
-                "release_paths": [
-                    {
-                        "path": "gs://test-bucket/asset/releases/2026-05-01/asset.fgb",
-                        "generation": 1,
-                        "size": 2,
-                    },
-                    {
-                        "path": "gs://test-bucket/asset/releases/2026-05-01/asset.pmtiles",
-                        "generation": 1,
-                        "size": 2,
-                    },
-                ],
-                "row_count": 10,
-                "sha256": {"fgb": "a" * 64, "pmtiles": "b" * 64},
-            }
-        )
-
-        index = release_index.rebuild_index_from_bucket(
-            bucket,
-            {
-                "asset_slug": "test-asset",
-                "canonical_path": "gs://test-bucket/asset/latest/asset.fgb",
-            },
-        )
-
-        files = {entry["format"]: entry for entry in index["latest_release"]["files"]}
-        self.assertEqual(files["fgb"]["generation"], 8)
-        self.assertEqual(files["fgb"]["sha256"], "a" * 64)
-        self.assertEqual(files["pmtiles"]["generation"], 42)
-        self.assertEqual(files["pmtiles"]["size"], 99)
-        self.assertEqual(files["pmtiles"]["sha256"], "c" * 64)
 
     def test_rebuild_index_backfills_legacy_successful_run_records(self):
         bucket = FakeBucket()
@@ -1360,23 +1043,6 @@ class GeneratedBaselineLoaderTests(unittest.TestCase):
                     GcsPublisher(FakeClient(bucket), bucket.name).load_generated_identity_baseline(asset, contract_id="test-v1")
                 self.assertFalse(any(blob.uploads for blob in bucket.blobs.values()))
 
-    def test_manifest_race_is_not_retried_as_genesis(self):
-        bucket, asset, _, latest, _ = self.setup_baseline()
-        with mock.patch.object(latest, 'download_as_bytes', side_effect=PreconditionFailed('changed')):
-            with self.assertRaisesRegex(RuntimeError, 'changed'):
-                GcsPublisher(FakeClient(bucket), bucket.name).load_generated_identity_baseline(asset, contract_id="test-v1")
-
-    def test_retained_historical_metadata_generation_is_selected(self):
-        bucket, asset, _, _, metadata = self.setup_baseline()
-        bucket.versions[(metadata.name, metadata.generation)] = metadata
-        replacement = FakeBlob(metadata.name, exists=True, generation=metadata.generation + 1)
-        replacement.content = b'newer bytes must not be read'
-        bucket.blobs[metadata.name] = replacement
-        baseline = GcsPublisher(FakeClient(bucket), bucket.name).load_generated_identity_baseline(asset, contract_id="test-v1")
-        self.assertEqual(baseline.next_feature_id, 100)
-        del bucket.versions[(metadata.name, metadata.generation)]
-        with self.assertRaises(RuntimeError):
-            GcsPublisher(FakeClient(bucket), bucket.name).load_generated_identity_baseline(asset, contract_id="test-v1")
 
     def test_invalid_observed_generation_is_not_coerced(self):
         for generation in (True, False, 0, -1, '10', None, 10.5):

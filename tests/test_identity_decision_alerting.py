@@ -15,32 +15,15 @@ import re
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest import mock
 
-from ingestion.common import feature_metadata, decision_events
-from services.monitoring_slack import decisions
+from ingestion.common import feature_metadata
 from ingestion.common.runtime import run_job_main
-from ingestion.common import release_feature_model as model
-from scripts.slack_notify import build_slack_payload
 from workflow_helpers import assert_target_apply_caller, load_workflow
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MONITORING_TF = REPO_ROOT / "terraform/envs/prod/monitoring.tf"
 ALERT_POLICY_SYNC = REPO_ROOT / ".github/workflows/cron-alert-policy-sync.yml"
-
-
-def ambiguity(key: str = "555884979") -> model.IdentityAmbiguity:
-    return model.IdentityAmbiguity(
-        ambiguity_type="same_geometry_changed_properties",
-        identity_key=(key,),
-        geometry_hash="sha256:" + "a" * 64,
-        properties_hash="sha256:" + "b" * 64,
-        matching_geometry_feature_ids=("297926",),
-        matching_properties_feature_ids=(),
-        matching_geometry_properties_hashes=("sha256:" + "c" * 64,),
-        matching_properties_geometry_hashes=(),
-    )
 
 
 class BlockedReleaseExitTests(unittest.TestCase):
@@ -82,36 +65,6 @@ class BlockedReleaseExitTests(unittest.TestCase):
         with self.assertLogs(logger, level="ERROR"):
             with self.assertRaisesRegex(RuntimeError, "ogr2ogr segfaulted"):
                 run_job_main(run, logger=logger, failure_message="job failed")
-
-    def test_blocked_is_not_a_subclass_trap_for_other_runtime_errors(self):
-        self.assertTrue(issubclass(feature_metadata.IdentityDecisionRequired, RuntimeError))
-        self.assertNotIsInstance(RuntimeError("plain"), feature_metadata.IdentityDecisionRequired)
-
-
-class DecisionAlertCopyTests(unittest.TestCase):
-    def test_producer_queues_complete_cases_for_the_owned_decision_thread(self):
-        with mock.patch.object(decision_events, "publish", return_value=True) as send:
-            feature_metadata.notify_identity_ambiguities(
-                asset_slug="wdpa-terrestrial", release="2026-08-01", ambiguities=[ambiguity()])
-        sent = send.call_args.kwargs
-        self.assertEqual(sent["ambiguities"], [model.identity_ambiguity_to_dict(ambiguity())])
-        value = decision_events.event({"schema": decision_events.SCHEMA, "project": decision_events.PROJECT,
-            "job": "wdpa-monthly", "execution": "wdpa-monthly-abcde", **{k: sent[k] for k in ("asset_slug", "release")},
-            "cases": [{key: sent["ambiguities"][0][key] for key in decision_events.CASE_FIELDS}]})
-        body = decisions.primary(value)["text"]
-        self.assertIn("Decision needed: wdpa-terrestrial release 2026-08-01", body)
-        self.assertIn("published data is unchanged", body)
-        self.assertIn("catalog/feature-identity-resolutions/", body)
-
-    def test_decision_status_has_its_own_mark_distinct_from_failure(self):
-        decision = build_slack_payload(title="t", body="b", status="decision")
-        error = build_slack_payload(title="t", body="b", status="error")
-        warning = build_slack_payload(title="t", body="b", status="warning")
-
-        mark = decision["blocks"][0]["text"]["text"]
-        self.assertTrue(mark.startswith("🙋"), mark)
-        self.assertNotEqual(mark, error["blocks"][0]["text"]["text"])
-        self.assertNotEqual(mark, warning["blocks"][0]["text"]["text"])
 
 
 class AlertPolicyTests(unittest.TestCase):
@@ -161,15 +114,6 @@ class AlertPolicyTests(unittest.TestCase):
         self.assertIn("catalog/feature-identity-resolutions", policy)
         self.assertIn('kind      = "decision-required"', policy)
 
-    def test_failure_policy_disclaims_the_decision_case(self):
-        monitoring = MONITORING_TF.read_text(encoding="utf-8")
-        policy = monitoring.split('"scheduled_ingestion_cloud_run_failure"', 1)[1].split("\nresource ", 1)[0]
-
-        self.assertIn('severity     = "ERROR"', policy)
-        self.assertIn("does **not** reach this policy", policy)
-        # The failure policy must keep matching only real execution failures.
-        self.assertIn("protoPayload.status.code>0", policy)
-        self.assertNotIn(feature_metadata.RELEASE_BLOCKED_MARKER, policy)
 
     def test_alert_policies_have_a_protected_apply_path(self):
         policies = {

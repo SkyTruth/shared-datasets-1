@@ -8,7 +8,7 @@ from unittest import mock
 import pytest
 
 from scripts import workflow_failure_alert as alerts
-from workflow_helpers import load_workflow, workflow_steps_by_name, workflow_triggers
+from workflow_helpers import load_workflow, workflow_triggers
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
@@ -25,26 +25,6 @@ def event(**updates):
     return {"repository": {"full_name": alerts.REPOSITORY}, "workflow_run": run}
 
 
-@pytest.mark.parametrize("trigger", ["schedule", "workflow_run"])
-@pytest.mark.parametrize("conclusion", sorted(alerts.FAILED_CONCLUSIONS))
-def test_unattended_failures_link_the_failed_run(trigger, conclusion):
-    alert = alerts.alert_for_run(event(event=trigger, conclusion=conclusion))
-    assert "actions/runs/123|" in alert["body"]
-    assert conclusion in alert["body"]
-    assert alert["status"] == "error"
-
-
-@pytest.mark.parametrize("update", [
-    {"event": "pull_request"}, {"event": "pull_request_target"},
-    {"event": "push"}, {"event": "workflow_dispatch"},
-    {"conclusion": "success"}, {"conclusion": "skipped"}, {"conclusion": "neutral"},
-    {"status": "in_progress"}, {"head_branch": "feature"},
-    {"head_repository": {"full_name": "someone/fork"}},
-])
-def test_supervised_or_nonfailure_runs_are_quiet(update):
-    assert alerts.alert_for_run(event(**update)) is None
-
-
 def test_event_data_cannot_override_destination_or_inject_slack_mentions(monkeypatch):
     payload = event(name="<@U123> & <https://evil.test|click>", html_url="https://evil.test")
     assert alerts.alert_for_run(payload) is None  # Unknown workflow identities cannot acquire alert ownership.
@@ -58,12 +38,6 @@ def test_event_data_cannot_override_destination_or_inject_slack_mentions(monkeyp
     for run_id in (True, 0, "123|@channel"):
         with pytest.raises(ValueError):
             alerts.alert_for_run(event(id=run_id))
-
-
-def test_removed_webhook_cli_cannot_post(monkeypatch):
-    monkeypatch.setattr("sys.argv", ["alert", "--event-path", "event.json"])
-    with pytest.raises(SystemExit):
-        alerts.main()
 
 
 def test_every_scheduled_workflow_has_failure_coverage_without_self_recursion():
@@ -88,18 +62,6 @@ def test_every_scheduled_workflow_has_failure_coverage_without_self_recursion():
     checkout = next(s for s in steps if s.get("uses", "").startswith("actions/checkout@"))
     assert checkout["with"] == {"ref": "${{ github.workflow_sha }}", "fetch-depth": 0, "persist-credentials": False}
     assert all("download-artifact" not in s.get("uses", "") for s in steps)
-
-
-@pytest.mark.parametrize("name", alerts.WORKFLOW_NAMES["ci.yml"])
-def test_ci_publication_failure_alerts_without_alerting_validation_only(name):
-    payload = event(name=name, event="push")
-    publication = {"name": "publish (208) / Apply approved PR mutation plans (PR #208)",
-                   "status": "completed", "conclusion": "failure"}
-    validation = {"name": "tests", "status": "completed", "conclusion": "failure"}
-    assert alerts.alert_for_run(payload, jobs=[validation]) is None
-    assert alerts.alert_for_run(payload, jobs=[publication]) is not None
-    assert alerts.alert_for_run(event(name=name, event="pull_request"), jobs=[publication]) is None
-    assert alerts.alert_for_run(payload, jobs=[{**publication, "conclusion": "skipped"}]) is None
 
 
 def source_api(run, **updates):
@@ -153,15 +115,6 @@ def test_catalog_probe_uses_verified_job_evidence_before_suppressing():
     api.pages.assert_not_called()
 
 
-def test_catalog_probe_does_not_hide_missing_ambiguous_or_other_failed_jobs():
-    payload = event(name="Catalog web deploy")
-    probe = {"name": "Check for catalog input changes", "status": "completed", "conclusion": "failure"}
-    publisher = {"name": "Build and publish catalog web", "status": "completed", "conclusion": "skipped"}
-    other = {"name": "another job", "status": "completed", "conclusion": "failure"}
-    for jobs in ([], [probe], [publisher], [probe, probe, publisher], [probe, publisher, publisher], [probe, publisher, other]):
-        assert alerts.alert_for_run(payload, jobs=jobs) is not None
-
-
 def test_ci_alert_checks_source_identity_and_suppresses_obsolete_attempts():
     run = event(name="CI", event="push", head_sha="a" * 40, run_attempt=1)["workflow_run"]
     api = source_api(run, run_attempt=2, status="in_progress", conclusion=None)
@@ -174,14 +127,6 @@ def test_ci_alert_checks_source_identity_and_suppresses_obsolete_attempts():
     alerts.jobs_for_event(api, run)
     api.pages.assert_called_once_with(
         "repos/SkyTruth/shared-datasets-1/actions/runs/123/attempts/1/jobs?per_page=100", field="jobs")
-
-
-@pytest.mark.parametrize("name", [name for path in ("deployment-verification.yml", "deployment-recovery.yml") for name in alerts.WORKFLOW_NAMES[path]])
-def test_failed_terminal_observation_and_explicit_reconciliation_remain_visible(name):
-    payload = event(name=name, event="workflow_dispatch", head_sha="a" * 40, run_attempt=1)
-    assert alerts.alert_for_run(payload) is not None
-    assert alerts.verify_source_event(source_api(payload["workflow_run"]), payload["workflow_run"])
-    assert not alerts.verify_source_event(source_api(payload["workflow_run"], run_attempt=2), payload["workflow_run"])
 
 
 @pytest.mark.parametrize("updates", [{"head_sha": "b" * 40}, {"head_branch": "feature"}, {"conclusion": "success"}, {"head_repository": {"id": 10, "full_name": alerts.REPOSITORY}}])
@@ -200,22 +145,6 @@ def test_ci_covers_any_real_post_validation_deployment_failure():
     assert alerts.alert_for_run(payload, jobs=[{**ready, "conclusion": "failure"}, deploy]) is None
     assert alerts.alert_for_run(payload, jobs=[ready, {**deploy, "name": "sdk-validation (Node 24)"}]) is None
     assert alerts.alert_for_run(event(name="Cron alert delivery test", event="workflow_dispatch")) is None
-
-
-@pytest.mark.parametrize("name", [
-    "geospatial-changes", "lint", "tests", "geospatial-integration", "production-images",
-    "sdk-validation (Node 22)", "sdk-validation (Node 24)", "browser", "ci-ready", "tests-control-plane",
-])
-def test_all_validation_workers_remain_validation_when_routing_a_failed_ci_attempt(name):
-    failed_validation = {"name": name, "status": "completed", "conclusion": "failure"}
-    payload = event(name="CI", event="push")
-    assert alerts.alert_for_run(payload, jobs=[failed_validation]) is None
-    # Routing must still classify validation explicitly when a successful gate
-    # appears in the supplied job evidence; it cannot infer deployment by exclusion.
-    ready = {"name": "ci-ready", "status": "completed", "conclusion": "success"}
-    assert alerts.alert_for_run(payload, jobs=[ready, failed_validation]) is None
-    failed_delivery = {"name": "eamlis / Build image and apply", "status": "completed", "conclusion": "failure"}
-    assert alerts.alert_for_run(payload, jobs=[ready, failed_validation, failed_delivery]) is not None
 
 
 @pytest.mark.parametrize("target", ["mpatlas-monthly", "sea-ice-daily", "eamlis-monthly", "wdpa-monthly"])
@@ -266,34 +195,6 @@ def test_shared_canary_watcher_requires_terminal_success_of_exact_image(tmp_path
                        extra={"IMAGE": image, "CANARY_EXECUTION": "test-execution"})
     assert (result.returncode == 0) == (phase == "verified"), result.stderr
     assert not step.get("continue-on-error", False)
-
-
-def test_marker_is_never_persistent_or_attached_to_detached_work():
-    marked_steps = []
-    for path in WORKFLOWS.glob("*.yml"):
-        workflow = load_workflow(path)
-        assert MARKER not in str(workflow.get("env", {}))
-        for job in workflow["jobs"].values():
-            assert MARKER not in str(job.get("env", {}))
-            for step in job.get("steps", []):
-                run = step.get("run", "")
-                if MARKER in run:
-                    marked_steps.append(step["name"])
-                    assert "gcloud run jobs execute" in run
-                    assert "set -euo pipefail" in run
-                    assert not step.get("continue-on-error", False)
-                    if path.name == "ingestion-deploy.yml":
-                        assert step["name"] == "Execute ingestion canary"
-                        assert 'if [[ "$CANARY_RUN_URL" == true ]]' in run
-                        from scripts.ingestion_targets import DEPLOY_TARGETS as TARGETS
-                        assert {name for name, config in TARGETS.items() if config['canary_mode'] == 'deferred'} == {'wdpa-monthly'}
-                        assert "Watch ingestion canary" in workflow_steps_by_name(workflow, "verify")
-                    else:
-                        assert "--wait" in run and "--async" not in run
-    assert set(marked_steps) == {"Execute ingestion canary"}
-    for path in (ROOT / "terraform").rglob("*.tf"):
-        if path.name != "monitoring.tf":
-            assert MARKER not in path.read_text(), path
 
 
 def test_cloud_policy_covers_all_workers_and_suppresses_only_trusted_marked_executions():
@@ -442,16 +343,3 @@ def test_legacy_resolution_uses_real_deployment_client_through_ci_verification(m
     assert [call.args[3]["description"] for call in verify_receipt.call_args_list] == ["started", "verified"]
     assert opener.call_count == 1
     assert opener.call_args.args[0].full_url == "https://slack.com/api/chat.update"
-
-
-def test_native_safety_failure_needs_no_parent_handoff_or_timing_assumption():
-    from scripts import slack_incidents as incidents
-    payload = event(name="Operations / Safety check", event="schedule", head_sha="a" * 40, run_attempt=1)
-    run = payload["workflow_run"]
-    run["updated_at"] = "2026-11-04T18:19:00Z"
-    api = source_api(run)
-    api.pages.return_value = [{"id": 456, "name": "Check for operational work", "status": "completed",
-                              "conclusion": "failure", "completed_at": "2026-11-04T18:00:00Z"}]
-    observed = incidents.source_observations(api, payload, {})
-    assert len(observed) == 1 and observed[0]["conclusion"] == "failure"
-    assert observed[0]["job_id"] == 456

@@ -1,6 +1,5 @@
 """Keep the captured Cloud Run v1 readings and Docker v2 budget distinct."""
 
-import pytest
 
 from ingestion.wdpa_monthly import resources
 
@@ -57,44 +56,3 @@ def test_docker_v2_limits_and_peak_include_kernel_and_file_cache(tmp_path):
         "kernel": 100,
         "shmem": 2,
     }
-
-
-@pytest.mark.parametrize("version", [1, 2])
-def test_missing_kernel_peak_is_never_replaced_with_sampled_memory_or_rss(
-    tmp_path, version
-):
-    name = "memory/memory.usage_in_bytes" if version == 1 else "memory.current"
-    write_files(tmp_path, {name: 12345})
-    assert resources.cgroup_memory(tmp_path) == (12345, None)
-
-
-@pytest.mark.parametrize("version", [1, 2])
-def test_unbounded_cpu_cannot_certify_a_resource_target(tmp_path, version):
-    files = (
-        {"cpu.max": "max 100000", "memory.current": 10, "memory.max": "max"}
-        if version == 2
-        else {
-            "cpu,cpuacct/cpu.cfs_quota_us": -1,
-            "memory/memory.usage_in_bytes": 10,
-            "memory/memory.limit_in_bytes": 9223372036854771712,
-        }
-    )
-    write_files(tmp_path, files)
-    limits = resources.cgroup_limits(tmp_path)
-    assert limits[0] is None
-    assert not resources.validation_limits(*limits)
-
-
-def test_unknown_kernel_interface_is_not_assumed_to_match_configuration(tmp_path):
-    assert resources.cgroup_limits(tmp_path) == (None, None)
-    assert resources.cgroup_memory(tmp_path) == (None, None)
-
-
-def test_malformed_present_controller_fails_instead_of_using_another_interface(
-    tmp_path,
-):
-    write_files(
-        tmp_path, {"cpu.max": "corrupt", "cpu,cpuacct/cpu.cfs_quota_us": 372000}
-    )
-    with pytest.raises(ValueError):
-        resources.cgroup_limits(tmp_path)

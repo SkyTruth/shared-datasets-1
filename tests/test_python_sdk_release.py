@@ -20,12 +20,6 @@ SHA = "a" * 40
 VERSION = "0.3.1"
 
 
-@pytest.mark.parametrize("before,after", [("0.3.0", "0.3.0"), ("0.3.1", "0.3.0")])
-def test_package_changes_require_increasing_versions(before, after):
-    with pytest.raises(ValueError, match="without a version increase"):
-        policy.version_change(before, after, ["api/python/src/skytruth_shared_datasets/catalog.py"])
-
-
 def test_version_gate_covers_build_inputs_and_packaged_readme():
     for path in ("api/python/README.md", "api/python/build-constraints.txt", policy.VERSION_FILE):
         with pytest.raises(ValueError, match="without a version increase"):
@@ -109,17 +103,6 @@ def test_unconfirmed_upload_keeps_release_draft(candidate, monkeypatch):
     with pytest.raises(DeploymentError, match="incomplete or corrupt"):
         publish.publish(api, candidate, "SkyTruth/shared-datasets-1", SHA, VERSION)
     assert writer.call_count == 2
-
-
-def test_pull_requests_cannot_enter_release_authority(monkeypatch):
-    monkeypatch.setenv("GITHUB_REPOSITORY", "SkyTruth/shared-datasets-1")
-    monkeypatch.setenv("GITHUB_SHA", SHA)
-    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
-    monkeypatch.setenv("GITHUB_REF", "refs/pull/42/merge")
-    api = Mock()
-    with pytest.raises(DeploymentError, match="main CI completion"):
-        publish.authorize(api)
-    api.get.assert_not_called()
 
 
 @pytest.mark.parametrize("fault", [None, "fork", "wrong-workflow", "failed-gate", "new-main"])

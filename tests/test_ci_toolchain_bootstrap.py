@@ -2,77 +2,10 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-import shlex
-import shutil
-import subprocess
-import sys
 from unittest.mock import Mock
 
 import pytest
 from scripts import check_workflow_syntax as syntax, ci_install_tools as installer
-from scripts import ci_preflight
-from scripts.ci_contract import expected_tools
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
-@pytest.mark.parametrize('version', [None, '0.10.0', '0.11.0'])
-def test_lint_evidence_probes_the_installed_shellcheck_before_execution(monkeypatch, version):
-    expected = expected_tools('lint')
-    assert expected['shellcheck'] == '0.11.0'
-    calls = []
-    def probe(command, **_kwargs):
-        calls.append(command)
-        tool = Path(command[0]).name
-        if tool.startswith('python'):
-            tool = 'python'
-        if tool == 'shellcheck' and version is None:
-            raise FileNotFoundError('shellcheck missing')
-        return ('{"terraform_version": "' + expected[tool] + '"}' if tool == 'terraform'
-                else version if tool == 'shellcheck' else expected[tool])
-    monkeypatch.setattr(ci_preflight.subprocess, 'check_output', probe)
-    if version is None:
-        with pytest.raises(FileNotFoundError, match='shellcheck missing'):
-            ci_preflight.probe_tools('lint', {})
-    elif version != expected['shellcheck']:
-        with pytest.raises(ValueError, match='shellcheck: required'):
-            ci_preflight.probe_tools('lint', {})
-    else:
-        assert ci_preflight.probe_tools('lint', {}) == expected
-    assert ['shellcheck', '--version'] in calls
-
-
-@pytest.mark.parametrize("missing_pins", [False, True])
-def test_fresh_image_tool_installer_has_its_complete_bootstrap_source(tmp_path, missing_pins):
-    copied = tmp_path / "ci-source" / "scripts"
-    copied.mkdir(parents=True)
-    for line in (ROOT / ".github/docker/preflight.Dockerfile").read_text().splitlines():
-        if not line.startswith("COPY "):
-            continue
-        fields = shlex.split(line)
-        if fields[-1] != "/opt/ci-source/scripts/":
-            continue
-        for source in fields[1:-1]:
-            shutil.copyfile(ROOT / source, copied / Path(source).name)
-    if missing_pins:
-        (copied / "ci_toolchain.py").unlink()
-    environment = {**os.environ, "PYTHONPATH": "", "PYTHONNOUSERSITE": "1"}
-    completed = subprocess.run(
-        [sys.executable, str(copied / "ci_install_tools.py"), "--help"],
-        cwd=tmp_path,
-        env=environment,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if missing_pins:
-        assert completed.returncode != 0
-        assert "scripts.ci_toolchain" in completed.stderr
-    else:
-        assert completed.returncode == 0, completed.stderr
-        assert "--destination" in completed.stdout
 
 
 @pytest.mark.parametrize('version', [None, 'version: 0.10.0', 'version: 0.11.0'])

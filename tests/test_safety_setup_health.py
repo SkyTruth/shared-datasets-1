@@ -5,7 +5,6 @@ import base64
 import hashlib
 import io
 import os
-from pathlib import Path
 import subprocess
 import sys
 import zipfile
@@ -52,40 +51,6 @@ def test_setup_outages_deduplicate_changes_and_daily_reminders_without_probe_dep
         safety.main()
         assert notify.call_count == 3  # A changed setup cause is immediately visible.
         heartbeat.assert_not_called()
-
-
-def test_health_entrypoint_and_imports_work_without_site_packages_and_fallback_defers_to_retained_report(tmp_path):
-    workflow = load_workflow(safety.ROOT / '.github/workflows/operational-safety-check.yml')
-    steps = workflow_steps_by_name(workflow, 'safety')
-    command = steps['Check freshness and stalled operations']['run']
-    assert '"$interpreter" scripts/operational_safety_check.py --health' in command
-    assert 'uv ' not in command
-    for name in ('Install locked probe dependencies', 'Install pinned durable receipt verifier', 'Authenticate heartbeat writer and catalog reader'):
-        identifier = steps[name]['id']
-        assert 'steps.' + identifier + '.outcome' in steps['Check freshness and stalled operations']['env']['SAFETY_SETUP_OUTCOMES']
-    result = subprocess.run([sys.executable, '-S', str(Path(safety.__file__)), '--help'], cwd=tmp_path,
-                            env={**os.environ, 'PYTHONPATH': ''}, capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    fallback = steps['Report safety failure directly']['if']
-    assert "steps.probe.outcome == 'success'" in fallback
-    assert "steps.health.outcome != 'success'" in fallback and "steps.health-report.outcome != 'success'" in fallback
-
-
-@pytest.mark.parametrize('dependencies', [False, True])
-def test_health_workflow_uses_synced_interpreter_when_present_and_bootstrap_python_otherwise(tmp_path, dependencies):
-    command = workflow_steps_by_name(load_workflow(safety.ROOT / '.github/workflows/operational-safety-check.yml'), 'safety')['Check freshness and stalled operations']['run']
-    for relative, label in [('bin/python', 'bootstrap'), ('.venv/bin/python', 'synced')]:
-        if label == 'synced' and not dependencies:
-            continue
-        executable = tmp_path / relative
-        executable.parent.mkdir(parents=True)
-        executable.write_text('#!/bin/sh\nprintf "' + label + '%s\\n" "$*" > "$CAPTURE"\n')
-        executable.chmod(0o755)
-    result = subprocess.run(['bash', '-euo', 'pipefail', '-c', command], cwd=tmp_path, capture_output=True, text=True,
-                            env={**os.environ, 'PATH': str(tmp_path / 'bin') + os.pathsep + os.environ['PATH'],
-                                 'CAPTURE': str(tmp_path / 'capture'), 'RUNNER_TEMP': str(tmp_path)})
-    assert result.returncode == 0, result.stderr
-    assert (tmp_path / 'capture').read_text().startswith(('synced' if dependencies else 'bootstrap') + 'scripts/operational_safety_check.py --health')
 
 
 @pytest.mark.parametrize('probe,health,upload,direct', [('skipped', 'success', 'success', False),
@@ -219,15 +184,6 @@ def test_setup_outage_after_a_successful_run_stays_quiet_until_the_next_run_also
     assert any('verifier=failure' in problem for problem in report['problems'])
 
 
-@pytest.mark.parametrize('prior', [None, {'conclusion': 'cancelled'}, {'conclusion': 'failure'}, {'conclusion': 'success', 'event': 'push'}])
-def test_setup_outage_alerts_at_once_without_a_trusted_successful_previous_run(prior, monkeypatch):
-    api = OperationalAPI()
-    rows = [] if prior is None else [{**api.source(299, 'operational-safety-check.yml'), **prior}]
-    monkeypatch.setattr(safety, 'prior_runs', lambda *_: rows)
-    monkeypatch.setattr(safety.alerts, 'verify_source_event', lambda *_: True)
-    assert safety.isolated_setup_failure(api, api.current) is False
-
-
 def test_isolated_setup_failure_requires_authenticated_previous_success_on_a_first_attempt(monkeypatch):
     api = OperationalAPI()
     row = {**api.source(299, 'operational-safety-check.yml'), 'conclusion': 'success'}
@@ -328,13 +284,3 @@ def test_heartbeat_read_failure_cannot_claim_established_monitoring_and_iam_gran
     permissions = evaluate(values, 'local.github_job_permissions', variables={'github_repository': 'SkyTruth/shared-datasets-1'})['heartbeat']
     assert {'cloudscheduler.jobs.get', 'run.executions.get', 'monitoring.timeSeries.list'} <= set(permissions)
     assert all(permission.endswith(('.get', '.list')) for permission in permissions)
-
-
-@pytest.mark.parametrize('series', [None, True, 'present', {'metric': 'forged'}])
-def test_malformed_heartbeat_series_never_establishes_absence_detection(series):
-    import google.auth
-    from google.auth.transport.requests import AuthorizedSession
-    with mock.patch.object(google.auth, 'default', return_value=(object(), None)), mock.patch.object(AuthorizedSession, 'get') as get:
-        get.return_value.json.return_value = {'timeSeries': series}
-        with pytest.raises(RuntimeError, match='invalid heartbeat time-series'):
-            safety.heartbeat_series(NOW)

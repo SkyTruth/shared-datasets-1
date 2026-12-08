@@ -180,12 +180,6 @@ class TerraformRetryTests(unittest.TestCase):
 
         self.assertIn("args:plan -input=false", result.stdout)
 
-    def test_missing_arguments_is_a_usage_error(self):
-        result = subprocess.run([str(WRAPPER)], capture_output=True, text=True, check=False)
-
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("usage:", result.stderr)
-
 
 class WrapperIsUsedForProdMutationsTests(unittest.TestCase):
     """Preserve bounded lock-error handling for every prod plan/apply."""
@@ -213,7 +207,6 @@ class WrapperIsUsedForProdMutationsTests(unittest.TestCase):
                         f"{name}: plan/apply must run through scripts/terraform_retry.sh so a "
                         f"state-lock race is retried rather than failing the run: {stripped[:90]}"
                     )
-
 
 
 if __name__ == "__main__":

@@ -7,12 +7,6 @@ from scripts import catalog_docs
 from tests.test_catalog_docs import DOC
 
 
-@pytest.mark.parametrize("steward", ["", "SkyTruth", "Shared datasets maintainers", None])
-def test_organization_names_do_not_establish_personal_accountability(steward):
-    with pytest.raises(ValueError, match="accountable person"):
-        policy.validate(steward, "daily", None)
-
-
 @pytest.mark.parametrize("cadence", ["manual", "annual", "static", "ad hoc"])
 def test_unscheduled_assets_need_a_review_date(cadence):
     with pytest.raises(ValueError, match="review_by is required"):

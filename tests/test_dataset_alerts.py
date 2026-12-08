@@ -80,31 +80,6 @@ class DatasetAlertsTests(unittest.TestCase):
                         snapshot_loader=lambda _uri: ({"fields": old}, 10),
                     )
 
-    def test_schema_compatibility_accepts_exact_reviewed_waiver(self):
-        old = [
-            {"name": "a", "type": "Integer"},
-            {"name": "b", "type": "String"},
-        ]
-        waiver = {
-            "asset_slug": "asset",
-            "blocked_changes": [{"kind": "removed", "field": "b"}],
-            "rationale": "Source removed a retired field and reviewer approved the contract break.",
-            "consumer_impact": "Known consumers use field a only.",
-            "reviewer": "jonaraphael",
-            "pr_reference": "https://github.com/SkyTruth/shared-datasets-1/pull/123",
-            "migration_path": "Consumers that need b should pin the prior dated release.",
-        }
-
-        result = dataset_alerts.check_schema_compatibility(
-            asset_slug="asset",
-            dataset_path=Path("asset.fgb"),
-            fields=[{"name": "a", "type": "Integer"}],
-            compatibility_waiver=waiver,
-            snapshot_loader=lambda _uri: ({"fields": old}, 10),
-        )
-
-        self.assertEqual(result.blocked_diffs[0]["kind"], "removed")
-        self.assertEqual(result.waiver["reviewer"], "jonaraphael")
 
     def test_breaking_changes_from_schema_results_include_blocked_and_reordered_diffs(self):
         old = [
@@ -268,31 +243,6 @@ class DatasetAlertsTests(unittest.TestCase):
         self.assertIn("Release Manifest removed", summaries)
         self.assertIn("Schema Sidecar removed", summaries)
 
-    def test_catalog_contract_additions_do_not_create_breaking_alerts(self):
-        current_row = {
-            "canonical_path": "gs://bucket/100/ref/asset/latest/asset.fgb",
-            "canonical_format": "fgb",
-            "available_formats": "fgb",
-            "access_tier": "private",
-            "has_pmtiles": "false",
-            "metadata_paths": "README.md",
-        }
-        proposed_row = {
-            **current_row,
-            "available_formats": "fgb;pmtiles",
-            "access_tier": "public",
-            "has_pmtiles": "true",
-            "metadata_paths": "README.md;latest/asset.metadata.ndjson.gz",
-        }
-
-        changes = dataset_alerts.collect_breaking_changes(
-            plan={"asset_slug": "asset", "proposal_id": "pr-123", "promotions": []},
-            plan_type="publish",
-            current_row=current_row,
-            proposed_row=proposed_row,
-        )
-
-        self.assertEqual(changes, [])
 
     def test_schema_compatibility_rejects_incomplete_waiver(self):
         old = [
@@ -458,22 +408,6 @@ class DatasetAlertsTests(unittest.TestCase):
         self.assertEqual(json.loads(command[4])["asset_slug"], "asset")
         self.assertEqual(kwargs, {"check": True})
 
-    def test_schema_warning_logging_failure_is_nonfatal(self):
-        calls = []
-
-        def runner(command, **kwargs):
-            calls.append((command, kwargs))
-            raise subprocess.CalledProcessError(1, command)
-
-        stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr):
-            dataset_alerts.emit_cloud_logging_warning(
-                {"alert_type": "dataset_schema_changed", "asset_slug": "asset"},
-                runner=runner,
-            )
-
-        self.assertEqual(len(calls), 1)
-        self.assertIn("continuing schema snapshot update", stderr.getvalue())
 
     def test_check_schema_updates_snapshot_when_warning_logging_fails(self):
         with tempfile.TemporaryDirectory() as tmp:

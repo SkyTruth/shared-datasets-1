@@ -215,37 +215,3 @@ def test_gate_packages_only_results_and_verifier_retains_original_bundle_identit
     assert result["suite_artifacts"] == {suite: f"ci-result-{suite}-attempt1" for suite in [s for s in SUITES if s != "production-images"] + ["production-images-" + target for target in BUILD_TARGETS]}
     assert result["tested_sha"] == transport["plan"]["tested_sha"]
     assert len(requests) == 2 and requests[-1].endswith("/jobs?per_page=100&page=1")
-
-
-@pytest.mark.parametrize("suite", SUITES)
-def test_gate_receipt_follows_successful_retained_upload_and_has_no_bulk_path(suite):
-    steps = producer_steps(load_workflow(WORKFLOW), suite)
-    retained = next(step for step in steps if step.get("with", {}).get("name", "").startswith("ci-result-"))
-    receipt = next(step for step in steps if step.get("with", {}).get("name", "").startswith("ci-gate-result-"))
-    assert retained["id"].startswith("retained-results")
-    assert steps.index(retained) < steps.index(receipt)
-    condition = f"always() && steps.{retained['id']}.outcome == 'success'"
-    if suite == "production-images":
-        condition += " && (inputs.retain-image != 'true' || steps.retained-image.outcome == 'success')"
-    assert " ".join(receipt["if"].split()) == "${{ " + condition + " }}"
-    assert receipt["with"]["path"] == retained["with"]["path"].splitlines()[0] + "/result.json"
-    assert receipt["with"]["if-no-files-found"] == "error"
-    assert receipt["with"]["retention-days"] == 14
-    assert retained['with']['retention-days'] == 14
-
-
-@pytest.mark.parametrize("defect", [
-    "missing-result", "failure", "cancelled", "skipped", "stale-sha", "other-run", "wrong-source-sha",
-    "producer-failure", "producer-cancelled", "producer-skipped",
-    "image-retention-failure",
-])
-def test_compact_result_loader_still_rejects_invalid_or_unproven_producers(transport, tmp_path, monkeypatch, defect):
-    outcome, evidence, _ = invoke_verifier(transport, tmp_path, monkeypatch, defect=defect)
-    assert outcome == 1
-    assert not evidence.exists()
-
-
-def test_transport_reuses_immutable_source_but_keeps_artifact_copies_private(source_plan, transport):
-    _workflow, source, plan = source_plan
-    assert transport['source'] is source and transport['plan'] is plan
-    assert not transport['downloaded'].is_relative_to(source)

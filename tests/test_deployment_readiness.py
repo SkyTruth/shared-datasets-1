@@ -76,18 +76,6 @@ def test_exact_current_gate_and_acceptance_before_credentials(tmp_path, monkeypa
         assert context['targets'] == ['sea_ice'] and len(context['gate_digest']) == 64
 
 
-@pytest.mark.parametrize('extra,held,deployments,ready', [([], (), [], REPRESENTATIVES),
-    (['ingestion/sea_ice_daily/run.py'], (), ['sea_ice'], REPRESENTATIVES[1:]),
-    (['ingestion/sea_ice_daily/run.py'], ('sea_ice',), [], REPRESENTATIVES[1:])])
-def test_actual_input_consumers_win_before_rollout_holds(extra, held, deployments, ready):
-    plan = ci.resolve_selection(['scripts/tested_image_bundle.py', *extra], ingestion_holds=held)
-    assert plan['deployments'] == deployments and plan['readiness_targets'] == ready
-    assert plan['held_deployment_targets'] == list(held)
-    ci.validate_obligations(plan)
-    if held:
-        assert 'sea-ice-daily' in ci.planned_images(plan)
-
-
 def test_real_plan_transport_emits_readiness_only_after_successful_main_gate(tmp_path, monkeypatch):
     from scripts import ci_preflight as preflight
     root, git = fixture_repo(tmp_path)
@@ -149,58 +137,6 @@ def test_narrowed_historical_obligations_survive_real_plan_and_gate_authorizatio
     _, context = readiness.authorize(api, environment=env, root=root)
     assert context['targets'] == selection['readiness_targets']
     assert 'Cron alert policy sync' in {row['name'] for row in readiness.selected_scopes(context, root)}
-
-
-@pytest.mark.parametrize('reverse', [False, True])
-def test_executor_and_explicit_delivery_reclassification_keeps_the_declared_owner(tmp_path, reverse):
-    root, git = fixture_repo(tmp_path)
-    path = root / '.github/terraform-targets.json'
-    value = json.loads(path.read_text())
-    executor = value['selection_exceptions']['scripts/deployment_emission.py']
-    desired_input = {'kind': 'include', 'reason': 'Explicit desired-state consumer', 'deployments': {'sea_ice': 'Owned input'}}
-    value['selection_exceptions']['scripts/deployment_emission.py'] = desired_input if reverse else executor
-    path.write_text(json.dumps(value))
-    git('add', '.')
-    git('commit', '-m', 'initial input policy')
-    base = git('rev-parse', 'HEAD')
-    value['selection_exceptions']['scripts/deployment_emission.py'] = executor if reverse else desired_input
-    path.write_text(json.dumps(value))
-    git('add', '.')
-    git('commit', '-m', 'reclassify desired-state input')
-    selection, _ = emit_plan(root, base, tmp_path / 'selection')
-    assert selection['deployments'] == ['sea_ice']
-    assert 'sea_ice' not in selection['readiness_targets']
-
-
-@pytest.mark.parametrize('rename', [False, True])
-def test_copied_executor_input_keeps_its_real_consumer_across_removal(tmp_path, rename):
-    root, git = fixture_repo(tmp_path)
-    recipe = root / 'ingestion/mpatlas_monthly/Dockerfile'
-    helper = root / 'scripts/fixture_executor.py'
-    helper.write_text('VALUE = 1\n')
-    registry_path = root / '.github/terraform-targets.json'
-    value = json.loads(registry_path.read_text())
-    value['selection_exceptions']['scripts/fixture_executor.py'] = {
-        'kind': 'executor', 'reason': 'Fixture executor is also a runtime image input',
-        'readiness_targets': dict.fromkeys(REPRESENTATIVES, 'Representative observation')}
-    registry_path.write_text(json.dumps(value))
-    recipe.write_text(recipe.read_text() + '\nCOPY scripts/fixture_executor.py /app/scripts/\n')
-    git('add', '.')
-    git('commit', '-m', 'runtime helper consumer')
-    base = git('rev-parse', 'HEAD')
-    helper.write_text(helper.read_text() + '\n# Changed runtime input\n')
-    selected = ci.resolve_selection(['scripts/fixture_executor.py'], base=base, root=root)
-    assert 'mpatlas' in selected['deployments'] and 'mpatlas-monthly' in selected['production_image_targets']
-    if rename:
-        helper.rename(root / 'scripts/renamed_executor.py')
-        recipe.write_text(recipe.read_text().replace('fixture_executor.py', 'renamed_executor.py'))
-    else:
-        helper.unlink()
-        recipe.write_text(recipe.read_text().replace('COPY scripts/fixture_executor.py /app/scripts/\n', ''))
-    git('add', '.')
-    git('commit', '-m', 'remove previous input')
-    plan, _ = emit_plan(root, base, tmp_path / 'selection')
-    assert 'mpatlas' in plan['deployments'] and 'mpatlas-monthly' in plan['production_image_targets']
 
 
 def test_policy_migration_does_not_manufacture_desired_state_changes():

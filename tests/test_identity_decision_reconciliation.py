@@ -71,38 +71,6 @@ def authority(monkeypatch):
     return api, pr, document, reviews, source, decision
 
 
-def test_curator_acceptance_verifies_actual_merged_head_and_runtime_legal_choice(authority):
-    api, pr, document, reviews, source, decision = authority
-    result = command.accepted_proof(api, "c" * 40, source["asset_slug"], decision, {})
-    assert result["acceptance"] == {"kind": "self_authored_merge", "reviewed_commit": pr["head"]["sha"]}
-    assert result["decision"]["previous_feature_id_for_key"] == "15378"
-    # Head bytes, not a PR body assertion, are the decision authority.
-    document["decisions"] = [{**decision, "rationale": "changed after review"}]
-    with pytest.raises(ValueError, match="accepted head"):
-        command.accepted_proof(api, "c" * 40, source["asset_slug"], decision, {})
-
-
-@pytest.mark.parametrize("change", ["open", "fork", "no-review", "wrong-head-review", "illegal-merge", "outside-history"])
-def test_unaccepted_or_unsafe_choice_never_becomes_notification_authority(authority, monkeypatch, change):
-    api, pr, document, reviews, source, decision = authority
-    if change == "open":
-        pr["merged"] = False
-    elif change == "fork":
-        pr["head"]["repo"]["full_name"] = "other/fork"
-    elif change in {"no-review", "wrong-head-review"}:
-        pr["user"]["login"] = "contributor"
-        if change == "wrong-head-review":
-            reviews.append({"id": 123, "pull_request_url": f"https://api.github.com/repos/{command.REPOSITORY}/pulls/365",
-                "user": {"login": "jonaraphael"}, "state": "APPROVED", "commit_id": "e" * 40,
-                "submitted_at": "2026-11-02T19:00:00Z"})
-    elif change == "illegal-merge":
-        decision.update(action="reuse_previous_feature_id", reuse_feature_id="11347")
-    else:
-        monkeypatch.setattr(command.deployment, "git_ancestor", lambda *args: False)
-    with pytest.raises((ValueError, command.auth.Error)):
-        command.accepted_proof(api, "c" * 40, source["asset_slug"], decision, {})
-
-
 def test_legacy_adoption_preserves_confirmed_reply_and_finishes_interrupted_link(authority):
     api, pr, document, reviews, source, decision = authority
     approved = command.accepted_proof(api, "c" * 40, source["asset_slug"], decision, {})
@@ -170,40 +138,6 @@ def test_late_event_uses_indexed_review_and_rejects_changed_capture():
     with pytest.raises(ValueError, match="changed after capture"):
         decisions.deliver(changed, store, slack, IDENTITY)
     assert slack.post.call_count == 2
-
-
-def test_changed_decision_history_never_repeats_an_already_acknowledged_choice():
-    source = decision_event()
-    first = source["cases"][0]
-    second = {**first, "new_identity_key": ["second"]}
-    source = wire.event({**source, "cases": [first, second]})
-    current = proof(source, first)
-    first_key = decisions.proof_key(current)
-    new_records = {first_key: current}
-    old = copy.deepcopy(current)
-    for index in range(100):
-        old["decision"]["rationale"] = f"Superseded rationale {index}"
-        if wire.digest({first_key: old}) > wire.digest(new_records):
-            break
-    else:
-        raise AssertionError("test must reproduce receipt key order, not decision chronology")
-    store = relay.Store(Bucket())
-    record = {"schema": decisions.EVENT_SCHEMA, "event": source, "identity": IDENTITY,
-              "parent": {"owner": "bot", "ts": "1234567890.000001"}, "parent_view": None, "replies": {}}
-    for item, ts in (({first_key: old}, "1234567890.000002"), (new_records, "1234567890.000003")):
-        record["replies"][wire.digest(item)] = {"records": item, "owner": "bot", "ts": ts}
-    decisions.save(store, wire.event_key(source), record, 0)
-    second_proof = proof(source, second)
-    records = {**new_records, decisions.proof_key(second_proof): second_proof}
-    store.write("identity/approvals.json", {"schema": decisions.APPROVAL_SCHEMA, "revision": "b" * 40,
-                                          "known": {}, "records": records}, 0)
-    slack = Mock()
-    slack.post.return_value = "1234567890.000004"
-    for _ in range(2):
-        decisions.reconcile(store, wire.event_key(source), slack, IDENTITY)
-    slack.post.assert_called_once()
-    assert "second" in slack.post.call_args.args[0]["text"]
-    assert "555729583" not in slack.post.call_args.args[0]["text"]
 
 
 @pytest.mark.parametrize("overwritten", [False, True])

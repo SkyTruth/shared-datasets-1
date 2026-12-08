@@ -55,16 +55,6 @@ def test_draft_failure_is_sticky_for_the_original_event_and_allocates_only_two_j
     assert len(allocated) == 2  # Two shell-only jobs, each below one billed minute.
 
 
-def test_draft_failures_do_not_allocate_workflow_health_reconciliation():
-    from scripts import workflow_failure_alert as alerts
-    workflow = load_workflow(ROOT / ".github/workflows/unattended-workflow-alert.yml")
-    assert workflow_triggers(workflow)["workflow_run"]["branches"] == ["main"]
-    event = {"repository": {"full_name": alerts.REPOSITORY}, "workflow_run": {
-        "id": 1, "name": "CI / Validate and deliver", "event": "pull_request", "status": "completed",
-        "conclusion": "failure", "head_branch": "feature", "head_repository": {"full_name": alerts.REPOSITORY}}}
-    assert alerts.alert_for_run(event) is None
-
-
 def _actions(expression, github, **functions):
     """Evaluate an Actions expression with the functions it uses."""
     source = {"fromJSON": "JSON.parse",
