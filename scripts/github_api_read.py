@@ -19,6 +19,16 @@ CONNECTION_ERROR = (
     b"check your internet connection or https://githubstatus.com"
 )
 READ_TIMEOUT_SECONDS = 60
+# The 502s observed in safety run 48105391736 each took about 10 s to return,
+# so four attempts span about 90 s. That job allows 10 minutes and a normal run
+# uses about 6.5, which bounds how far this schedule can stretch.
+RETRY_DELAYS_SECONDS = (5, 15, 30)
+STDERR_LOG_LIMIT = 500
+
+
+def stderr_summary(stderr: bytes) -> str:
+    """One bounded log line: collapsed whitespace cannot start a workflow command."""
+    return " ".join(stderr.decode(errors="replace").split())[:STDERR_LOG_LIMIT] or "no error output"
 
 
 def read(path: str, *, paginate: bool = False) -> bytes:
@@ -26,10 +36,12 @@ def read(path: str, *, paginate: bool = False) -> bytes:
     if paginate:
         command += ["--paginate", "--slurp"]
     command.append(path)
-    for attempt, delay in enumerate((5, 15, None), 1):
+    attempts = len(RETRY_DELAYS_SECONDS) + 1
+    for attempt, delay in enumerate((*RETRY_DELAYS_SECONDS, None), 1):
         try:
             return subprocess.check_output(command, stderr=subprocess.PIPE, timeout=READ_TIMEOUT_SECONDS)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            detail = ""
             if isinstance(error, subprocess.TimeoutExpired):
                 reason, transient = "read timeout", True
             else:
@@ -40,9 +52,11 @@ def read(path: str, *, paginate: bool = False) -> bytes:
                 transient = status in TRANSIENT_STATUSES or stderr == CONNECTION_ERROR
                 if stderr == CONNECTION_ERROR:
                     reason = "connection failure"
-            diagnostic = f"GitHub GET {path}: attempt {attempt}/3 failed ({reason})"
+                if not transient:
+                    detail = ": " + stderr_summary(stderr)
+            diagnostic = f"GitHub GET {path}: attempt {attempt}/{attempts} failed ({reason})"
             if not transient or delay is None:
-                print(diagnostic + "; giving up", file=sys.stderr)
+                print(diagnostic + "; giving up" + detail, file=sys.stderr)
                 raise
             print(diagnostic + f"; retrying in {delay}s", file=sys.stderr)
             time.sleep(delay)
