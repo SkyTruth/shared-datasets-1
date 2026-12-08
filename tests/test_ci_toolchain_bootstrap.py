@@ -2,9 +2,26 @@
 
 from __future__ import annotations
 
+from unittest.mock import Mock
 
 import pytest
-from scripts import ci_install_tools as installer
+from scripts import check_workflow_syntax as syntax, ci_install_tools as installer
+
+
+@pytest.mark.parametrize('version', [None, 'version: 0.10.0', 'version: 0.11.0'])
+def test_shellcheck_is_required_and_its_version_is_recorded(monkeypatch, version, capsys):
+    monkeypatch.setattr(syntax.shutil, 'which', lambda _: '/tools/shellcheck' if version else None)
+    monkeypatch.setattr(syntax.subprocess, 'check_output', lambda *_a, **_k: version)
+    lint = Mock(return_value=Mock(returncode=0))
+    monkeypatch.setattr(syntax.subprocess, 'run', lint)
+    if version != 'version: 0.11.0':
+        with pytest.raises(ValueError, match='ShellCheck'):
+            syntax.main()
+        lint.assert_not_called()
+    else:
+        assert syntax.main() == 0
+        assert '-shellcheck=/tools/shellcheck' in lint.call_args.args[0]
+        assert 'ShellCheck 0.11.0' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('architecture', ['x86_64', 'aarch64'])

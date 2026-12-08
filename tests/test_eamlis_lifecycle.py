@@ -134,6 +134,23 @@ def test_discovery_failure_precedes_reservation_and_persists_identity_hold():
     send.assert_called_once()
 
 
+def test_installed_image_baseline_probe_reads_keyed_publisher_output(tmp_path):
+    from ingestion.eamlis_monthly import identity as ids, identity_state
+    from scripts.installed_ingestion_fixture import baseline_fixture
+    from tests.test_eamlis_identity import problem, feature
+    from tests.test_eamlis_identity_transition import output
+
+    rows = [feature(problem(f"P{n}", OBJECTID=n)) for n in (1, 2, 3)]
+    ledger = ids.Ledger.genesis().reserve(ids.classify_release(row["properties"] for row in rows))
+    source = tmp_path / "source.geojson"
+    source.write_bytes(quality.encode({"type": "FeatureCollection", "features": rows}))
+    day = dt.date(2026, 5, 2)
+    built = output(source=sample_source_state(feature_count=3), extract=job.SourceExtract(source, 3, 0),
+        workdir=tmp_path, release_date=day,
+        identity_reservation=identity_state.Reservation(ledger, {"path": "fixture"}, 1, None))
+    baseline_fixture(job, built, built.sidecar_records, day, Client().bucket(quality.BUCKET))
+
+
 @pytest.mark.parametrize("record_state", ["no_pointer", "no_record", "no_fingerprint", "wrong_release"])
 def test_success_record_supplies_fingerprint_but_not_baseline_authority(tmp_path, record_state):
     client = Client()

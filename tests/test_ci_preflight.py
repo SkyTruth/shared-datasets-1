@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from contextlib import nullcontext
 from functools import lru_cache
 import json
 import os
@@ -10,12 +11,15 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from threading import Barrier, Lock
+from time import sleep
 from unittest import mock
 
 import pytest
 
 from scripts import ci_contract, ci_preflight as preflight
 from scripts.check_geospatial_test_results import REQUIRED_TESTS, check_junit
+from scripts.check_workflow_syntax import parser_source
 from scripts.ci_contract import ALWAYS, CONTRACT_FILES, INGESTION_DEPLOYMENTS, SUITES, TOOLCHAIN, expected_tools, resolve_selection, verify_results
 from workflow_helpers import load_workflow, workflow_triggers
 from ci_result_fixtures import production_images
@@ -323,6 +327,118 @@ def test_automation_plan_cli_outputs_and_gate_preserve_mandatory_checks(tmp_path
             verify_results(validation, results, skipped)
 
 
+@pytest.mark.parametrize("suites", [SUITES, ("lint", "tests", "tests-control-plane")])
+@pytest.mark.parametrize("workers", [2, 3])
+@pytest.mark.parametrize("outcome", ["success", "failure", "missing", "crash", "stale", "source-change"])
+def test_local_driver_bounds_parallel_suites_and_requires_complete_evidence(tmp_path, monkeypatch, suites, outcome, workers):
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / "source.txt").write_text("tracked fixture")
+    (tmp_path / "repo" / "source-link").symlink_to("source.txt")
+    unrelated = tmp_path / "catalog-viewer.docker.tar"
+    unrelated.write_bytes(b"prior run")
+    validation = plan(suites)
+    reports = {report["suite"]: report for report in results_for(validation)}
+    if "production-images" in reports:
+        manifest = reports["production-images"]["production_images"]
+        manifest["transport"] = "local-daemon"
+        manifest["images"] = {target: {"image_id": image["config_digest"], "source_tag": image["source_tag"], "platform": image["platform"]}
+                              for target, image in manifest["images"].items()}
+    barrier, lock = Barrier(workers), Lock()
+    calls, outputs = [], []
+    active = peak = 0
+
+    def execute(suite, work):
+        nonlocal active, peak
+        with lock:
+            if workers == 2 and suite == "browser":
+                assert active == 0 and set(calls) == set(suites) - {"browser"}
+            calls.append(suite)
+            active += 1
+            peak = max(peak, active)
+            first_pair = len(calls) <= workers
+        try:
+            if first_pair:
+                barrier.wait(timeout=5)
+            if suite == "sdk-node24":
+                # A queued renderer must wait for the last CPU consumer too.
+                sleep(0.05)
+            if suite == "lint":
+                if outcome == "crash":
+                    raise subprocess.CalledProcessError(7, ["docker", "start"])
+                if outcome == "missing":
+                    return
+                if outcome == "failure":
+                    reports[suite]["status"] = "failure"
+                if outcome == "stale":
+                    reports[suite]["tested_sha"] = "f" * 40
+            output = work / suite / "result.json"
+            outputs.append(output)
+            output.write_text(json.dumps(reports[suite]))
+        finally:
+            with lock:
+                active -= 1
+
+    def container(root, work, suite, image, platform, *, cancelled=None):
+        execute(suite, work)
+        return {"transport": "container", "exit_code": 0}
+
+    def command(argv, **kwargs):
+        if argv[:2] == ["docker", "build"]:
+            assert "--builder" not in argv  # No setup-buildx runs on the local path.
+        if "run-suite" in argv:
+            output = Path(argv[argv.index("--output") + 1])
+            assert kwargs["cwd"] == output.parent / "production-image-repo"
+            assert (kwargs["cwd"] / "source-link").is_symlink()
+            (kwargs["cwd"] / "host-cache").write_text("host-only")
+            images = output / "images"
+            images.mkdir()
+            if outcome != "success":
+                (images / "failed-run.docker.tar").write_bytes(b"disposable fixture")
+            (images / "manifest.json").write_text(json.dumps(reports["production-images"]["production_images"]))
+            execute("production-images", output.parent)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setenv("SHARED_DATASETS_WORKDIR", str(tmp_path))
+    monkeypatch.setattr(preflight, "LOCAL_COORDINATION_DIRECTORY", tmp_path / "coordination")
+    monkeypatch.setattr(preflight, "isolated_merge", lambda *args: (tmp_path / "repo", validation["base"], validation["head"]))
+    monkeypatch.setattr(preflight, "make_plan", lambda *args, **kwargs: validation)
+    monkeypatch.setattr(preflight.shutil, "which", lambda _: "/tools/docker")
+    monkeypatch.setattr(preflight, "local_runtime", lambda: {"server_architecture": "amd64", "platform": "linux/amd64", "suite_workers": workers})
+    monkeypatch.setattr(preflight, "isolated_host_environment", lambda *args: nullcontext({}))
+    monkeypatch.setattr(preflight, "run_container", container)
+    monkeypatch.setattr(preflight, "run_host_suite", command)
+    monkeypatch.setattr(preflight, "remove_containers", lambda *args: None)
+    monkeypatch.setattr(preflight, "cleanup_old_images", lambda: None)
+    monkeypatch.setattr(preflight.subprocess, "run", command)
+    monkeypatch.setattr(preflight, "git", lambda root, *args: ("changed" if outcome == "source-change" else "") if args[0] == "status" else args[-1].split("^")[0])
+    monkeypatch.setattr(preflight.sys, "argv", ["ci_preflight.py", "--base", validation["base"], "--head", validation["head"]])
+    assert preflight.main() == (0 if outcome == "success" else 1)
+    assert len(calls) == len(set(calls)) and set(calls) <= set(suites)
+    if outcome in {"success", "stale", "source-change"}:
+        assert set(calls) == set(suites)
+    assert active == 0 and peak == workers
+    assert not (tmp_path / "repo" / "host-cache").exists()
+    assert unrelated.read_bytes() == b"prior run"
+    assert len(set(outputs)) == len(outputs)
+    if "production-images" in suites:
+        assert "production-images" in calls[:workers]
+        if workers == 3:
+            assert "browser" in calls[:workers]
+        image_dirs = list((tmp_path / "_scratch").glob("ci-preflight-*/production-images/images"))
+        assert len(image_dirs) == 1
+        archives = list(image_dirs[0].glob("*.docker.tar"))
+        assert len(archives) == 0
+        assert json.loads((image_dirs[0] / "manifest.json").read_text()) == reports["production-images"]["production_images"]
+    evidence = list(tmp_path.rglob("preflight.json"))
+    assert len(evidence) == (1 if outcome == "success" else 0)
+    if evidence:
+        final = json.loads(evidence[0].read_text())
+        verify_results(validation, final["results"], local=True)
+        assert set(final["runtime"]["suites"]) == set(suites)
+        if "production-images" in suites:
+            assert final["runtime"]["production_image_archives_retained"] is False
+
+
 def test_required_workflow_has_no_path_filters_and_gate_is_always_evaluated():
     workflow = load_workflow(ROOT / ".github/workflows/ci.yml")
     trigger = workflow_triggers(workflow)["pull_request"]
@@ -336,6 +452,18 @@ def test_required_workflow_has_no_path_filters_and_gate_is_always_evaluated():
     assert [step["with"]["node"] for step in workflow["jobs"]["sdk-validation"]["steps"] if step.get("uses") == "./.github/actions/ci-tools"] == ["22"]
     assert not (ROOT / ".github/workflows/sdk-validation.yml").exists()
     assert not (ROOT / ".github/workflows/catalog-browser-smoke.yml").exists()
+
+
+def test_queue_extension_validation_preserves_other_syntax_for_actionlint():
+    source = "name: fixture\non: push\njobs:\n  delivery:\n    runs-on: ubuntu-latest\n    unexpected: still-an-error\n    concurrency:\n      group: prod-state\n      cancel-in-progress: false\n      queue: max\n    steps:\n      - run: echo fixture\n"
+    normalized = parser_source(source)
+    assert "queue:" not in normalized
+    assert "unexpected: still-an-error" in normalized
+    assert "cancel-in-progress: false" in normalized
+    assert normalized.count("\n") == source.count("\n")
+    for invalid in (source.replace("queue: max", "queue: newest"), source.replace("cancel-in-progress: false", "cancel-in-progress: true"), source.replace("cancel-in-progress: false", "cancel-in-progress: 'false'")):
+        with pytest.raises(ValueError):
+            parser_source(invalid)
 
 
 def test_hosted_and_linux_image_pins_match_shared_toolchain():
