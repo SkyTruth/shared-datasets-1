@@ -16,6 +16,8 @@ from scripts import github_api_read as transport
 
 CLIENTS = (authorization.GitHub, deployments.GitHub)
 PATH = "repos/SkyTruth/shared-datasets-1/actions/runs/38508512742/attempts/1"
+# Jobs listing of an 82-job CI run that returned 502 three times in safety run 48105391736/1.
+JOBS_PATH = "repos/SkyTruth/shared-datasets-1/actions/runs/46733540627/attempts/1/jobs?per_page=100"
 
 
 @pytest.fixture
@@ -62,6 +64,20 @@ def test_observed_502_recovers_same_exact_ci_attempt(client, gh):
 
 
 @pytest.mark.parametrize("client", CLIENTS)
+def test_observed_three_502s_recover_on_the_final_attempt(client, gh, capsys):
+    jobs = [{"total_count": 1, "jobs": [{"id": 142951129956}]}]
+    log = gh([outage(), outage(), outage(), {"stdout": json.dumps(jobs)}])
+    with patch.object(transport, "time") as clock:
+        assert client().pages(JOBS_PATH, field="jobs") == [{"id": 142951129956}]
+    assert [call.args for call in clock.sleep.call_args_list] == [(5,), (15,), (30,)]
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert calls == [["api", "--method", "GET", "--paginate", "--slurp", JOBS_PATH]] * 4
+    diagnostics = capsys.readouterr().err
+    assert "attempt 3/4 failed (HTTP 502); retrying in 30s" in diagnostics
+    assert "giving up" not in diagnostics
+
+
+@pytest.mark.parametrize("client", CLIENTS)
 @pytest.mark.parametrize("path,paginate,response", [
     # Repository read observed in 38495751381/2.
     ("repos/SkyTruth/shared-datasets-1", False, {"id": 1213606315}),
@@ -78,7 +94,7 @@ def test_observed_plain_500_recovers_same_read(client, path, paginate, response,
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     command = ["api", "--method", "GET"] + (["--paginate", "--slurp"] if paginate else []) + [path]
     assert calls == [command, command]
-    assert "attempt 1/3 failed (HTTP 500); retrying in 5s" in capsys.readouterr().err
+    assert "attempt 1/4 failed (HTTP 500); retrying in 5s" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("client", CLIENTS)
@@ -88,9 +104,10 @@ def test_exhausted_server_errors_never_accept_stdout(client, status, plain, gh, 
     log = gh([outage(status, plain=plain, stdout='{"id": 38508512742}')])
     with patch.object(transport, "time") as clock, pytest.raises(subprocess.CalledProcessError):
         client().get(PATH)
-    assert len(log.read_text().splitlines()) == 3
-    assert [call.args for call in clock.sleep.call_args_list] == [(5,), (15,)]
-    assert "attempt 3/3 failed" in capsys.readouterr().err
+    assert len(log.read_text().splitlines()) == 4
+    assert [call.args for call in clock.sleep.call_args_list] == [(5,), (15,), (30,)]
+    # A recognized outage already names its status; the stderr text adds nothing.
+    assert f"attempt 4/4 failed (HTTP {status}); giving up\n" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("client", CLIENTS)
@@ -103,12 +120,34 @@ def test_exhausted_server_errors_never_accept_stdout(client, status, plain, gh, 
     "not logged into GitHub\n",
     "gh: Server Error (HTTP 502)\nadditional unknown error\n",
 ])
-def test_non_transient_and_unknown_errors_fail_immediately(client, stderr, gh):
+def test_non_transient_and_unknown_errors_fail_immediately(client, stderr, gh, capsys):
     log = gh([{"code": 1, "stderr": stderr}, {"stdout": "{}"}])
     with patch.object(transport, "time") as clock, pytest.raises(subprocess.CalledProcessError):
         client().get(PATH)
     clock.sleep.assert_not_called()
     assert len(log.read_text().splitlines()) == 1
+    # The give-up line carries the CLI's own words, folded onto that one line.
+    diagnostics = capsys.readouterr().err
+    assert diagnostics.count("\n") == 1
+    assert diagnostics.endswith("; giving up: " + " ".join(stderr.split()) + "\n")
+    assert "attempt 1/4 failed" in diagnostics
+
+
+@pytest.mark.parametrize("stderr,logged", [
+    # A CLI line shaped like a workflow command stays inside the diagnostic line.
+    ("first line\n::error::forged\r\n::add-mask::x\n", "first line ::error::forged ::add-mask::x"),
+    ("x" * 2000, "x" * 500),
+    ("", "no error output"),
+    ("\xff", "\ufffd"),
+])
+def test_unknown_error_text_is_logged_as_one_bounded_line(stderr, logged, capsys):
+    failure = subprocess.CalledProcessError(1, ["gh", "api"], stderr=stderr.encode("latin-1"))
+    with patch.object(transport.subprocess, "check_output", side_effect=failure) as command, \
+            patch.object(transport, "time") as clock, pytest.raises(subprocess.CalledProcessError):
+        deployments.GitHub().get(PATH)
+    assert command.call_count == 1
+    clock.sleep.assert_not_called()
+    assert capsys.readouterr().err == f"GitHub GET {PATH}: attempt 1/4 failed (GitHub CLI error); giving up: {logged}\n"
 
 
 @pytest.mark.parametrize("client", CLIENTS)
@@ -155,16 +194,16 @@ def test_response_validation_after_recovery_is_not_retried(client, response, pla
 @pytest.mark.parametrize("recover", [True, False])
 def test_read_timeouts_are_bounded_and_never_accept_partial_output(recover):
     timeout = subprocess.TimeoutExpired(["gh", "api"], 60, output=b'{"partial": true}')
-    responses = [timeout, b"{}"] if recover else [timeout] * 3
+    responses = [timeout, b"{}"] if recover else [timeout] * 4
     with patch.object(transport.subprocess, "check_output", side_effect=responses) as command, patch.object(transport, "time") as clock:
         if recover:
             assert deployments.GitHub().get(PATH) == {}
         else:
             with pytest.raises(subprocess.TimeoutExpired):
                 deployments.GitHub().get(PATH)
-    assert command.call_count == (2 if recover else 3)
+    assert command.call_count == (2 if recover else 4)
     assert all(call.kwargs["timeout"] == 60 for call in command.call_args_list)
-    assert len(clock.sleep.call_args_list) == (1 if recover else 2)
+    assert len(clock.sleep.call_args_list) == (1 if recover else 3)
 
 
 @pytest.mark.parametrize("plain", [False, True])
