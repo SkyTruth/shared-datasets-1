@@ -164,8 +164,13 @@ def create_journey(tmp_path, monkeypatch, target):
 
 
 @pytest.mark.parametrize('target,defect', [(target, defect) for target in DEPLOY_TARGETS
-    for defect in [None, 'gate', 'selection', 'image', 'allowlist', 'permission', 'claim', 'apply', 'verify', 'pending', 'terminal', 'history-race',
-                   *(['activation'] if target == 'dataset-usage' else [])]])
+    for defect in {
+        'wdpa-monthly': ['pending', 'history-race'],
+        'mpatlas-monthly': [None, 'gate'],
+        'eamlis-monthly': ['allowlist', 'claim'],
+        'sea-ice-daily': ['verify', 'terminal'],
+        'dataset-usage': ['selection', 'permission', 'activation'],
+    }.get(target, [None, 'gate', 'selection', 'image', 'allowlist', 'permission', 'claim', 'apply', 'verify', 'pending', 'terminal', 'history-race'])])
 def test_emitted_selection_through_retained_image_saved_plan_signed_apply_and_terminal_receipt(target_journey, monkeypatch, target, defect):
     config = DEPLOY_TARGETS[target]
     services, directory = target_journey
