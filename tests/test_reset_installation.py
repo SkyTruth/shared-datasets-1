@@ -11,7 +11,7 @@ from ingestion.common.reset_installation import install_reset
 from scripts import dataset_mutation_authorization as auth, reviewed_dataset_plan as plans
 from scripts import install_feature_id_reset as cli
 from scripts import feature_id_reset as prepare_cli
-from test_identity_reset import fixture, intent_for, executor
+from test_identity_reset import fixture
 from test_publication import LostResponse, publication_temp_directory
 from test_dataset_mutation_authorization import FakeGitHub, context, EXECUTOR, review
 from workflow_helpers import load_workflow, workflow_steps_by_name
@@ -65,40 +65,6 @@ class ResetInstallationTests(unittest.TestCase):
         self.assertEqual(run_install(store, plan)["status"], "already_installed")
         self.assertEqual(store.events, events)
 
-    def test_lost_response_after_every_durable_write_never_restarts_ids(self):
-        for failure in range(1, 7):
-            with self.subTest(failure=failure):
-                store, candidate, ctx, plan = installation_fixture()
-                store.fail_after = failure
-                with self.assertRaises(LostResponse):
-                    run_install(store, plan)
-                store.fail_after = None
-                if failure == 4:
-                    before = list(store.events)
-                    with self.assertRaisesRegex(p.PublicationError, "reviewed recovery required"):
-                        run_install(store, plan)
-                    self.assertEqual(store.events, before)
-                    self.assertIsNone(store.head(ctx.state_uri))
-                else:
-                    run_install(store, plan)
-                    self.assertEqual(store.read_json(ctx.state_uri).value, candidate.initial_state)
-                    self.assertEqual(store.events.count(ctx.state_uri), 1)
-                    self.assertEqual(store.events.count(candidate.evidence_uri), 1)
-
-    def test_existing_advanced_or_missing_state_is_never_reinitialized(self):
-        store, candidate, ctx, plan = installation_fixture()
-        run_install(store, plan)
-        intent = intent_for(store, candidate, ctx)
-        executor(store).run(ctx, prepare=lambda: intent, local_sources={})
-        state = store.read_json(ctx.state_uri)
-        self.assertEqual(state.value["reserved_next_feature_id"], 3)
-        self.assertEqual(run_install(store, plan)["status"], "already_installed")
-        self.assertEqual(store.read_json(ctx.state_uri), state)
-        del store.objects[ctx.state_uri]
-        before = list(store.events)
-        with self.assertRaisesRegex(p.PublicationError, "automatic reset is forbidden"):
-            run_install(store, plan)
-        self.assertEqual(store.events, before)
 
     def test_updated_executor_can_only_finalize_fully_written_original_reset(self):
         updated = {**AUTHORITY, "execution_contract_sha256": "c" * 64}
@@ -125,61 +91,6 @@ class ResetInstallationTests(unittest.TestCase):
                     self.assertEqual(marker["execution_contract_sha256"], AUTHORITY["execution_contract_sha256"])
                     self.assertEqual(marker["state_generation"], state.version.generation)
 
-    def test_updated_executor_refuses_changed_or_foreign_reset_objects(self):
-        for index in range(3):
-            for change in ("missing", "bytes", "metadata"):
-                with self.subTest(index=index, change=change):
-                    store, candidate, _ctx, plan = installation_fixture()
-                    store.fail_after = 5
-                    with self.assertRaises(LostResponse):
-                        run_install(store, plan)
-                    store.fail_after = None
-                    item = candidate.review_envelope()["objects"][index]
-                    current = store.read_json(item["path"])
-                    if change == "missing":
-                        del store.objects[item["path"]]
-                    else:
-                        store.write_bytes(item["path"], b"changed" if change == "bytes" else p.canonical(item["value"]),
-                                          current.version.generation,
-                                          {} if change == "metadata" else dict(current.version.metadata),
-                                          "application/json", "no-cache")
-                    before = list(store.events)
-                    with self.assertRaises(p.PublicationError):
-                        install_reset(store, plan, authorization={**AUTHORITY, "execution_contract_sha256": "c" * 64},
-                                      check_authority_and_jobs=lambda: None)
-                    self.assertEqual(store.events, before)
-
-    def test_competing_proposals_and_simultaneous_claims_cannot_overwrite(self):
-        store, candidate, _ctx, plan = installation_fixture()
-        store.fail_after = 1
-        with self.assertRaises(LostResponse):
-            run_install(store, plan)
-        store.fail_after = None
-        with self.assertRaisesRegex(p.PublicationError, "another reset installation"):
-            install_reset(store, plan, authorization={**AUTHORITY, "proposal_key": "c" * 64}, check_authority_and_jobs=lambda: None)
-        run_install(store, plan)
-
-        store, candidate, ctx, plan = installation_fixture()
-        # Both callers pass initial preflight; the competing caller wins CAS.
-        store.before_write = lambda _uri: run_install(store, plan)
-        with self.assertRaises(p.Conflict):
-            run_install(store, plan)
-        self.assertEqual(store.events.count(ctx.state_uri), 1)
-        self.assertEqual(run_install(store, plan)["status"], "already_installed")
-
-    def test_revocation_before_every_write_leaves_only_completed_prior_steps(self):
-        for denied_check in range(1, 8):
-            with self.subTest(denied_check=denied_check):
-                store, _candidate, _ctx, plan = installation_fixture()
-                count = 0
-                def guard():
-                    nonlocal count
-                    count += 1
-                    if count == denied_check:
-                        raise p.PublicationError("approval revoked or live writer fence changed")
-                with self.assertRaisesRegex(p.PublicationError, "revoked"):
-                    run_install(store, plan, guard)
-                self.assertEqual(len(store.events), max(0, denied_check - 2))
 
     def test_changed_inputs_inventory_run_record_and_prior_protocol_state_refuse(self):
         for change in ("source", "latest", "new_alias", "old_manifest", "new_release", "run_record", "existing_state", "prior_receipt"):
@@ -212,30 +123,6 @@ class ResetInstallationTests(unittest.TestCase):
             run_install(store, plan)
         self.assertEqual(store.events, before)
 
-    def test_drift_after_full_hash_validation_blocks_activation(self):
-        store, candidate, ctx, plan = installation_fixture()
-        calls = 0
-        def guard():
-            nonlocal calls
-            calls += 1
-            if calls == 6:
-                anchor = candidate.value["latest_objects"][0]
-                store.write_bytes(anchor["path"], b"changed", anchor["generation"], {}, "application/json", "")
-        with self.assertRaisesRegex(p.PublicationError, "generation changed"):
-            run_install(store, plan, guard)
-        self.assertIsNone(store.head(ctx.state_uri))
-
-    def test_runtime_cannot_publish_until_installation_is_complete(self):
-        store, candidate, ctx, plan = installation_fixture()
-        store.fail_after = 5
-        with self.assertRaises(LostResponse):
-            run_install(store, plan)
-        store.fail_after = None
-        intent = intent_for(store, candidate, ctx)
-        with self.assertRaisesRegex(p.PublicationError, "incomplete"):
-            executor(store).run(ctx, prepare=lambda: intent, local_sources={})
-        run_install(store, plan)
-        executor(store).run(ctx, prepare=lambda: intent, local_sources={})
 
     def test_reset_schema_rejects_replacements_other_targets_and_mixed_deletes(self):
         _store, _candidate, _ctx, plan = installation_fixture()

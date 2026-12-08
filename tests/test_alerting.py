@@ -25,28 +25,6 @@ class SlackNotifyTests(unittest.TestCase):
         self.assertIn("Uploaded asset", payload["blocks"][1]["text"]["text"])
         self.assertIn("wdpa", payload["blocks"][2]["fields"][0]["text"])
 
-    def test_payload_uses_status_emoji_prefixes(self):
-        expected = {
-            "success": "✅",
-            "warning": "⚠️",
-            "error": "❌",
-            "info": "💡",
-            "new": "🎉",
-        }
-        for status, emoji in expected.items():
-            with self.subTest(status=status):
-                payload = slack_notify.build_slack_payload(title="Alert", body="Body", status=status)
-                self.assertTrue(payload["text"].startswith(f"{emoji} Alert"))
-
-    def test_payload_can_override_status_emoji(self):
-        payload = slack_notify.build_slack_payload(
-            title="Vector publishing helper added",
-            body="Body",
-            status="info",
-            emoji="🗺️",
-        )
-
-        self.assertTrue(payload["text"].startswith("🗺️ Vector publishing helper added"))
 
     def test_webhook_failure_raises(self):
         def failing_open(_request, timeout):

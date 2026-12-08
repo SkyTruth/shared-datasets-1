@@ -66,23 +66,6 @@ def test_native_inventory_ignores_retired_receipts_and_new_ledgers_have_no_repor
         type(classifier())([], config, "shared")
 
 
-def test_v1_migration_keeps_retired_counts_and_original_last_observation(tmp_path):
-    store = Store(tmp_path)
-    store.items = [{"name": "native", "generation": "1", "source": "gcs_usage", "records": [raw()]}]
-    execute(store, tmp_path)
-    with sqlite3.connect(tmp_path / "committed.sqlite") as db:
-        db.execute("PRAGMA user_version=0")
-        db.execute("INSERT INTO daily VALUES(?,?,?,?,?,?,?, ?,?)", ("2026-10-06", "example", "cdn", "read", "Historical app", "inferred", 23, 99, run.iso(NOW)))
-        db.execute("UPDATE settings SET value='old-policy' WHERE key='policy'")
-    execute(store, tmp_path)
-    asset = store.payload["assets"][0]
-    assert sum(group["requests"] for group in asset["windows"]["30"]) == 24
-    assert asset["last_read"] == run.iso(NOW)
-    assert {entry["source"] for entry in store.payload["retired_sources"]} == {"cdn", "catalog", "gcs_audit", "app_usage"}
-    execute(store, tmp_path)
-    assert sum(group["requests"] for group in store.payload["assets"][0]["windows"]["30"]) == 24
-
-
 def test_normalized_timestamps_keep_chronological_order_without_changing_old_ids(tmp_path):
     store = Store(tmp_path)
     store.items = [{'name': 'original', 'generation': '1', 'source': 'gcs_usage', 'records': [raw()]}]

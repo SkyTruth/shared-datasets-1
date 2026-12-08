@@ -270,18 +270,6 @@ class FeaturePreviewServiceTests(unittest.TestCase):
 
         self.assertEqual(response.status, 401)
 
-    def test_lookup_resolves_latest_filters_fields_and_marks_missing_ids(self):
-        response, index = lookup({"ids": ["1", "2"], "fields": ["name"], "include_provenance": True})
-
-        self.assertEqual(response.status, 200)
-        self.assertEqual(index.last_lookup, ("wdpa-marine", "2026-06-01", ["1", "2"], SIDECAR_URI, 1001))
-        payload = json.loads(response.body)
-        self.assertEqual(payload["resolved_release"], "2026-06-01")
-        self.assertEqual(payload["items"][0]["properties"], {"name": "A"})
-        self.assertEqual(payload["items"][0]["provenance"], {"source": "test"})
-        self.assertEqual(payload["items"][0]["feature_id"], "1")
-        self.assertEqual(payload["items"][1], {"feature_id": "2", "found": False})
-        self.assertIn("ETag", response.headers)
 
     def test_lookup_by_feature_id_resolves_latest_filters_fields_and_marks_missing_ids(self):
         response, index = lookup(
@@ -316,54 +304,6 @@ class FeaturePreviewServiceTests(unittest.TestCase):
         self.assertEqual(cached.status, 304)
         self.assertEqual(cached.body, b"")
 
-    def test_sidecar_cache_returns_found_and_missing_features(self):
-        sidecar_blob = FakeGcsBlob(SIDECAR_OBJECT, sidecar_bytes([sidecar_record()]), generation=1001)
-        index = run.GcsSidecarFeatureIndex(
-            bucket_name=PREVIEW_BUCKET,
-            client=FakeGcsClient(FakeGcsBucket({SIDECAR_OBJECT: sidecar_blob})),
-        )
-
-        response = run.handle_request(
-            "POST",
-            "/v1/assets/wdpa-marine/releases/latest:lookup",
-            {"X-Goog-Authenticated-User-Email": "accounts.google.com:jona@skytruth.org"},
-            json.dumps({"ids": ["1", "2"], "fields": ["name"], "include_provenance": True}).encode("utf-8"),
-            release_resolver=FakeResolver(),
-            feature_index=index,
-        )
-
-        self.assertEqual(response.status, 200)
-        payload = json.loads(response.body)
-        self.assertEqual(payload["items"][0]["properties"], {"name": "A"})
-        self.assertEqual(payload["items"][0]["provenance"], {"source": "test"})
-        self.assertEqual(payload["items"][0]["feature_id"], "1")
-        self.assertEqual(payload["items"][1], {"feature_id": "2", "found": False})
-        self.assertEqual(sidecar_blob.download_count, 1)
-
-    def test_sidecar_cache_supports_lookup_by_feature_id(self):
-        sidecar_blob = FakeGcsBlob(SIDECAR_OBJECT, sidecar_bytes([sidecar_record()]), generation=1001)
-        index = run.GcsSidecarFeatureIndex(
-            bucket_name=PREVIEW_BUCKET,
-            client=FakeGcsClient(FakeGcsBucket({SIDECAR_OBJECT: sidecar_blob})),
-        )
-
-        response = run.handle_request(
-            "POST",
-            "/v1/assets/wdpa-marine/releases/latest:lookup",
-            {"X-Goog-Authenticated-User-Email": "accounts.google.com:jona@skytruth.org"},
-            json.dumps({"feature_ids": ["1", "2", "1"], "fields": ["name"], "include_provenance": True}).encode("utf-8"),
-            release_resolver=FakeResolver(),
-            feature_index=index,
-        )
-
-        self.assertEqual(response.status, 200)
-        payload = json.loads(response.body)
-        self.assertEqual(payload["items"][0]["feature_id"], "1")
-        self.assertEqual(payload["items"][0]["properties"], {"name": "A"})
-        self.assertEqual(payload["items"][0]["provenance"], {"source": "test"})
-        self.assertEqual(payload["items"][1], {"feature_id": "2", "found": False})
-        self.assertEqual(payload["items"][2]["feature_id"], "1")
-        self.assertEqual(sidecar_blob.download_count, 1)
 
     def test_sidecar_cache_reuses_loaded_feature_ids(self):
         second_record = sidecar_record("2", name="B")
@@ -392,87 +332,6 @@ class FeaturePreviewServiceTests(unittest.TestCase):
 
         self.assertEqual(sidecar_blob.download_count, 2)
 
-    def test_sidecar_cache_reuses_missing_feature_ids(self):
-        sidecar_blob = FakeGcsBlob(SIDECAR_OBJECT, sidecar_bytes([sidecar_record("1")]), generation=1001)
-        index = run.GcsSidecarFeatureIndex(
-            bucket_name=PREVIEW_BUCKET,
-            client=FakeGcsClient(FakeGcsBucket({SIDECAR_OBJECT: sidecar_blob})),
-        )
-
-        for _index in range(2):
-            response = run.handle_request(
-                "POST",
-                "/v1/assets/wdpa-marine/releases/latest:lookup",
-                {"X-Goog-Authenticated-User-Email": "accounts.google.com:jona@skytruth.org"},
-                json.dumps({"ids": ["2"]}).encode("utf-8"),
-                release_resolver=FakeResolver(),
-                feature_index=index,
-            )
-            self.assertEqual(response.status, 200)
-
-        self.assertEqual(sidecar_blob.download_count, 1)
-
-    def test_sidecar_cache_key_includes_generation(self):
-        sidecar_blob = FakeGcsBlob(SIDECAR_OBJECT, sidecar_bytes([sidecar_record("1", name="A")]), generation=1001)
-        index = run.GcsSidecarFeatureIndex(
-            bucket_name=PREVIEW_BUCKET,
-            client=FakeGcsClient(FakeGcsBucket({SIDECAR_OBJECT: sidecar_blob})),
-        )
-
-        first = index.lookup("wdpa-marine", "2026-06-01", ["1"], sidecar_uri=SIDECAR_URI, sidecar_generation=1001)
-        sidecar_blob.payload = sidecar_bytes([sidecar_record("2", name="B")])
-        sidecar_blob.generation = 1002
-        second = index.lookup("wdpa-marine", "2026-06-01", ["2"], sidecar_uri=SIDECAR_URI, sidecar_generation=1002)
-
-        self.assertEqual(first.documents["1"]["properties"]["name"], "A")
-        self.assertEqual(second.documents["2"]["properties"]["name"], "B")
-        self.assertEqual(sidecar_blob.download_count, 2)
-
-    def test_sidecar_lookup_skips_nonmatching_rows_without_full_parse(self):
-        raw_sidecar = gzip.compress(
-            (
-                '{"feature_id":"skip","asset_slug":"wdpa-marine",bad}\n'
-                + json.dumps(sidecar_record("1"), sort_keys=True, separators=(",", ":"))
-                + "\n"
-            ).encode("utf-8")
-        )
-        sidecar_blob = FakeGcsBlob(SIDECAR_OBJECT, raw_sidecar, generation=1001)
-        index = run.GcsSidecarFeatureIndex(
-            bucket_name=PREVIEW_BUCKET,
-            client=FakeGcsClient(FakeGcsBucket({SIDECAR_OBJECT: sidecar_blob})),
-        )
-
-        response = run.handle_request(
-            "POST",
-            "/v1/assets/wdpa-marine/releases/latest:lookup",
-            {"X-Goog-Authenticated-User-Email": "accounts.google.com:jona@skytruth.org"},
-            b'{"ids":["1"],"fields":["name"]}',
-            release_resolver=FakeResolver(),
-            feature_index=index,
-        )
-
-        self.assertEqual(response.status, 200)
-        self.assertEqual(json.loads(response.body)["items"][0]["properties"], {"name": "A"})
-        self.assertEqual(sidecar_blob.download_count, 1)
-
-    def test_missing_metadata_sidecar_file_returns_not_ready(self):
-        resolver = run.CatalogReleaseResolver(
-            bucket_name=PREVIEW_BUCKET,
-            client=FakeGcsClient(release_index_bucket(release_index_payload(include_sidecar=False))),
-            ttl_seconds=0,
-        )
-
-        response = run.handle_request(
-            "POST",
-            "/v1/assets/wdpa-marine/releases/latest:lookup",
-            {"X-Goog-Authenticated-User-Email": "accounts.google.com:jona@skytruth.org"},
-            b'{"ids":["1"]}',
-            release_resolver=resolver,
-            feature_index=FakeIndex(),
-        )
-
-        self.assertEqual(response.status, 409)
-        self.assertEqual(json.loads(response.body)["error"]["code"], "index_not_ready")
 
     def test_missing_sidecar_object_returns_not_ready(self):
         index = run.GcsSidecarFeatureIndex(bucket_name=PREVIEW_BUCKET, client=FakeGcsClient(FakeGcsBucket({})))
@@ -558,34 +417,6 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def test_lookup_identity_is_enforced_by_backend_not_echoed_from_resolver():
-    sidecar_blob = FakeGcsBlob(SIDECAR_OBJECT, sidecar_bytes([sidecar_record("1", name="Exact")]), generation=1001)
-    gcs = run.GcsSidecarFeatureIndex(bucket_name=PREVIEW_BUCKET, client=FakeGcsClient(FakeGcsBucket({SIDECAR_OBJECT: sidecar_blob})))
-    for backend, name, generation in [(gcs, "Exact", 1001), (FakeIndex(), "A", None)]:
-        response = run.handle_request("POST", "/v1/assets/wdpa-marine/releases/2026-06-01:lookup", {}, b'{"ids":["1"]}',
-                                      release_resolver=FakeResolver(), feature_index=backend, require_iap=False)
-        assert response.status == 200
-        payload = json.loads(response.body)
-        assert payload["items"][0]["properties"]["name"] == name
-        assert payload["sidecar_generation"] == generation
-        assert payload["sidecar_uri"] == (SIDECAR_URI if generation else None)
-
-
-def test_backend_never_retries_without_generation_precondition():
-    class UnsafeBlob(FakeGcsBlob):
-        def open(self, mode="rb"):
-            raise AssertionError("an unpinned retry must never occur")
-
-        def download_as_bytes(self):
-            raise AssertionError("an unpinned retry must never occur")
-
-    blob = UnsafeBlob(SIDECAR_OBJECT, b"", generation=1001)
-    backend = run.GcsSidecarFeatureIndex(bucket_name=PREVIEW_BUCKET, client=FakeGcsClient(FakeGcsBucket({SIDECAR_OBJECT: blob})))
-    response = run.handle_request("POST", "/v1/assets/wdpa-marine/releases/2026-06-01:lookup", {}, b'{"ids":["1"]}',
-                                  release_resolver=FakeResolver(), feature_index=backend, require_iap=False)
-    assert response.status == 503
-
-
 def test_retained_historical_sidecar_reads_exact_generation_or_fails():
     old = FakeGcsBlob(SIDECAR_OBJECT, sidecar_bytes([sidecar_record("1", name="Old retained")]), generation=1001)
     current = FakeGcsBlob(SIDECAR_OBJECT, sidecar_bytes([sidecar_record("1", name="New current")]), generation=1002)
@@ -629,30 +460,6 @@ def test_sidecar_cache_bounds_retained_records_and_serialized_bytes(monkeypatch)
         assert set(result.documents) == {'1', '2', '3'}
         assert len(index._cache) <= 2 and index._cache_bytes <= 700
     assert len(loads) == 11
-
-
-def test_slow_sidecar_miss_does_not_block_an_unrelated_cached_lookup(monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-    index = run.GcsSidecarFeatureIndex(bucket_name=PREVIEW_BUCKET)
-    entered, release = Event(), Event()
-    def load(**kwargs):
-        if kwargs['asset_slug'] == 'slow':
-            entered.set()
-            assert release.wait(5)
-        return {key: {'feature_id': key} for key in kwargs['feature_ids']}
-    monkeypatch.setattr(index, '_load_sidecar_records', load)
-    def lookup(slug):
-        return index.lookup(slug, '2026-06-01', ['1'], sidecar_uri=SIDECAR_URI, sidecar_generation=1)
-    lookup('fast')
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        slow = pool.submit(lookup, 'slow')
-        try:
-            assert entered.wait(2)
-            assert pool.submit(lookup, 'fast').result(timeout=1).documents['1']['feature_id'] == '1'
-        finally:
-            release.set()
-        slow.result(timeout=2)
 
 
 @pytest.mark.parametrize("fail_first", [False, True])

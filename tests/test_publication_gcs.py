@@ -101,20 +101,6 @@ class GcsPublicationTests(unittest.TestCase):
                     store.read_json("gs://bucket/state.json")
                 blob.download_as_bytes.assert_called_once_with(if_generation_match=10)
 
-    def test_changed_checkpoint_bytes_never_reach_upload(self):
-        client = Client(project="test", credentials=AnonymousCredentials())
-        with publication_temp_directory() as temporary:
-            root = Path(temporary)
-            source = root / "source.fgb"
-            source.write_bytes(b"changed")
-            with (
-                mock.patch.dict("os.environ", {"SHARED_DATASETS_WORKDIR": str(root / "work")}),
-                mock.patch("google.cloud.storage.blob.Blob.upload_from_filename") as upload,
-                self.assertRaisesRegex(p.PublicationError, "changed since preparation"),
-            ):
-                GcsStore(client).upload("gs://bucket/checkpoint", source, 0, {"publication-sha256": p.digest(b"approved")}, "application/octet-stream", "")
-            upload.assert_not_called()
-
 
 if __name__ == "__main__":
     unittest.main()

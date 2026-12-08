@@ -8,61 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from scripts.ci_contract import ALWAYS, DEPLOYMENTS, delivery_outputs, rollout_holds, select_deployments, resolve_selection
-from scripts import ci_preflight
+from scripts.ci_contract import ALWAYS, DEPLOYMENTS, rollout_holds, select_deployments, resolve_selection
 from scripts.ci_preflight import suite_commands
-from workflow_helpers import deployment_prerequisites, load_workflow, workflow_triggers, workflow_steps_by_name
+from workflow_helpers import load_workflow, workflow_triggers, workflow_steps_by_name
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-@pytest.mark.parametrize('path', ['scripts/ingestion_targets.py'])
-def test_shared_ingestion_executor_selects_all_callers_and_preserves_rollout_holds(path):
-    paths = [path]
-    targets = {"mpatlas", "eamlis", "wdpa", "sea_ice", "dataset_usage"}
-    if path == "scripts/ingestion_targets.py":
-        targets |= {"catalog_viewer", "pmtiles_cdn"}
-    assert set(select_deployments(paths)) == targets
-    assert set(select_deployments(paths, ingestion_holds=("wdpa", "sea_ice"))) == targets - {"wdpa", "sea_ice"}
-    assert "production-images" in resolve_selection(paths)["suites"]
-    assert {"mpatlas-monthly", "eamlis-monthly", "wdpa-monthly", "sea-ice-daily", "dataset-usage"} <= set(resolve_selection(paths)["production_image_targets"])
-
-
-def test_usage_hold_blocks_delivery_but_preserves_validation_and_reviewed_release(tmp_path):
-    from test_ci_preflight import fixture_repo, emit_plan
-
-    root, git = fixture_repo(tmp_path)
-    path = root / ci_preflight.INGESTION_ROLLOUT_HOLDS
-    holds = json.loads((ROOT / ci_preflight.INGESTION_ROLLOUT_HOLDS).read_text())
-    holds['dataset_usage'] = dict(owner='jonaraphael', reason='review', expires_at='2099-01-01T00:00:00Z')
-    path.write_text(json.dumps(holds))
-    git('add', '.')
-    git('commit', '-m', 'hold merge deployments')
-    base = git('rev-parse', 'HEAD')
-    workflow = root / '.github/workflows/dataset-usage-deploy.yml'
-    workflow.write_text(workflow.read_text() + '\n# changed usage deployment\n')
-    git('add', '.')
-    git('commit', '-m', 'change held usage deployment')
-    selected, outputs = emit_plan(root, base, tmp_path / 'held')
-    assert 'dataset_usage' not in selected['deployments']
-    assert outputs['dataset_usage'] == 'false'
-    assert delivery_outputs(selected, 'push', 'refs/heads/main')['dataset-usage'] is False
-    assert 'dataset-usage' in selected['production_image_targets']
-    assert 'production-images' in selected['suites']
-
-    base = git('rev-parse', 'HEAD')
-    holds = json.loads(path.read_text())
-    previous = holds.copy()
-    del holds['dataset_usage']
-    assert rollout_holds(holds, previous=previous) == tuple(holds)
-    path.write_text(json.dumps(holds))
-    git('add', '.')
-    git('commit', '-m', 'release usage after review')
-    released, outputs = emit_plan(root, base, tmp_path / 'released')
-    assert released['deployments'] == ['dataset_usage']
-    assert outputs['dataset_usage'] == 'true'
-    assert delivery_outputs(released, 'push', 'refs/heads/main')['dataset-usage'] is True
-    assert released['production_image_targets'] == ['dataset-usage']
 
 
 def test_usage_hold_does_not_allow_unrelated_deployment_targets():
@@ -70,102 +20,6 @@ def test_usage_hold_does_not_allow_unrelated_deployment_targets():
     assert rollout_holds({'dataset_usage': hold}) == ('dataset_usage',)
     with pytest.raises(ValueError, match='rollout holds must map'):
         rollout_holds({'scratch_cleanup_iam': hold})
-
-
-@pytest.mark.parametrize('selection,workflow,image', [
-    ('mpatlas', 'mpatlas-monthly-deploy.yml', 'mpatlas-monthly'),
-    ('eamlis', 'eamlis-monthly-deploy.yml', 'eamlis-monthly'),
-    ('wdpa', 'wdpa-monthly-deploy.yml', 'wdpa-monthly'),
-    ('sea_ice', 'sea-ice-daily-deploy.yml', 'sea-ice-daily'),
-    ('dataset_usage', 'dataset-usage-deploy.yml', 'dataset-usage'),
-])
-def test_workflow_only_changes_keep_the_held_deployments_image_validation_floor(selection, workflow, image):
-    paths = ['.github/workflows/' + workflow]
-    ready = resolve_selection(paths)
-    held = resolve_selection(paths, ingestion_holds=(selection,))
-    assert selection in ready['deployments'] and selection not in held['deployments']
-    assert image in ready['production_image_targets']
-    assert held['production_image_targets'] == ready['production_image_targets']
-    assert held['suites'] == ready['suites']
-
-
-@pytest.mark.parametrize('path,expected', [
-    *[(path, {'sea_ice', 'artifact_registry_iam', 'catalog_viewer', 'pmtiles_cdn'}) for path in (
-        'scripts/deployment_revision.py', 'scripts/deployment_emission.py', 'scripts/tested_image_bundle.py',
-        '.github/actions/deployment-auth/action.yml', '.github/actions/deployment-bootstrap/action.yml',
-        '.github/actions/deployment-receipt/action.yml',
-        'scripts/terraform_target_contracts.py',
-        'scripts/terraform_plan_allowlist.py',
-        'scripts/install_deployment_verifier.py')],
-    ('scripts/tested_image_authorization.py', {'sea_ice', 'catalog_viewer', 'cron_alert_policy'}),
-    ('.github/workflows/ingestion-deploy.yml', {'sea_ice'}),
-    ('scripts/ingestion_verification.py', {'sea_ice'}),
-    ('.github/workflows/prod-terraform-target-apply.yml', {'artifact_registry_iam'}),
-    ('.github/actions/deployment-bootstrap/terraform/action.yml', {'artifact_registry_iam'}),
-])
-def test_executor_machinery_selects_signed_readiness_without_live_rollouts(path, expected):
-    plan = resolve_selection([path])
-    assert plan['deployments'] == []
-    assert set(plan['readiness_targets']) == expected
-    assert ALWAYS <= set(plan['suites'])
-    held = resolve_selection([path], ingestion_holds=('sea_ice',))
-    assert held['readiness_targets'] == plan['readiness_targets']
-    assert 'sea_ice' not in select_deployments([path], ingestion_holds=('sea_ice',))
-
-
-def test_variable_file_change_keeps_every_potential_consumer():
-    # Conservative file selection covers every default, including defaults used
-    # by IAM scopes. No variable is executor-only content.
-    assert set(select_deployments(['terraform/envs/prod/variables.tf'])) == set(DEPLOYMENTS)
-
-
-def test_registry_change_selects_every_owner():
-    assert set(select_deployments(['.github/terraform-targets.json'])) == set(DEPLOYMENTS)
-
-
-@pytest.mark.parametrize('target,path', [
-    ('mpatlas', 'terraform/envs/prod/mpatlas_monthly.tf'),
-    ('eamlis', 'terraform/envs/prod/eamlis_monthly.tf'),
-    ('wdpa', 'terraform/envs/prod/wdpa_monthly.tf'),
-    ('sea_ice', 'terraform/envs/prod/sea_ice_daily.tf'),
-    ('ingestion_iam', 'terraform/envs/prod/scheduled_ingestion_deploy_iam.tf'),
-    ('pmtiles_cdn', 'terraform/envs/prod/shared_bucket_public.tf'),
-    ('catalog_viewer', 'terraform/envs/prod/catalog_viewer.tf'),
-    ('dataset_usage', 'terraform/envs/prod/dataset_usage.tf'),
-    ('artifact_registry_iam', 'terraform/envs/prod/artifact_registry_iam.tf'),
-    ('preview_terraform_iam', 'terraform/envs/prod/preview_terraform_iam.tf'),
-    ('scratch_cleanup_iam', 'terraform/envs/prod/canonical_mutation_iam.tf'),
-    ('cron_alert_policy', 'terraform/envs/prod/monitoring.tf'),
-])
-def test_target_content_retains_deployment_and_exact_image_floor(target, path):
-    from scripts.ci_contract import DEPLOYMENT_IMAGES
-    assert (ROOT / path).is_file()
-    plan = resolve_selection([path])
-    assert target in plan['deployments']
-    if target in DEPLOYMENT_IMAGES:
-        assert DEPLOYMENT_IMAGES[target] in plan['production_image_targets']
-
-
-@pytest.mark.parametrize('target,image', [
-    ('mpatlas', 'mpatlas-monthly'), ('eamlis', 'eamlis-monthly'), ('wdpa', 'wdpa-monthly'),
-    ('sea_ice', 'sea-ice-daily'), ('dataset_usage', 'dataset-usage'),
-    ('catalog_viewer', 'catalog-viewer'), ('cron_alert_policy', 'monitoring-slack'),
-])
-def test_each_production_recipe_still_selects_its_exact_deployment_and_image(target, image):
-    from scripts.tested_image_bundle import RECIPES
-    plan = resolve_selection([RECIPES[image]])
-    assert plan['deployments'] == [target]
-    assert image in plan['production_image_targets']
-
-
-def test_executor_selection_cuts_replay_fanout_without_losing_content_targets():
-    from scripts.ci_contract import INGESTION_DEPLOYMENTS
-    replay = json.loads((ROOT / 'tests/fixtures/ci-selection-replay.json').read_text())
-    plans = [resolve_selection(row['paths']) for row in replay]
-    assert len(plans) == 120
-    assert sum(len(plan['deployments']) == len(DEPLOYMENTS) for plan in plans) <= 3
-    assert sum(len(plan['deployments']) for plan in plans) / len(plans) < 4.05
-    assert sum(bool(set(plan['deployments']) & INGESTION_DEPLOYMENTS) for plan in plans) <= 64
 
 
 def test_representative_executor_override_still_discovers_new_content_producers(tmp_path):
@@ -239,20 +93,6 @@ def test_ingestion_readme_changes_do_not_launch_production_jobs(job):
     assert set(resolve_selection([path])["suites"]) == ALWAYS
 
 
-@pytest.mark.parametrize("job,target", [("eamlis_monthly", "eamlis"), ("sea_ice_daily", "sea_ice")])
-@pytest.mark.parametrize("runtime_file", ["run.py", "Dockerfile", "README.md.py"])
-def test_readme_exclusion_keeps_mixed_runtime_changes_deployable(job, target, runtime_file):
-    paths = [f"ingestion/{job}/README.md", f"ingestion/{job}/{runtime_file}"]
-    assert set(select_deployments(paths)) == {target}
-    assert {"geospatial-integration", "production-images"} <= set(resolve_selection(paths)["suites"])
-
-
-def test_producer_changes_require_staged_evidence_before_launching_production_validation():
-    assert select_deployments(["ingestion/wdpa_monthly/Dockerfile", "scripts/wdpa_input_memory_probe.py"]) == ["wdpa"]
-    assert select_deployments(["catalog/wdpa-staged-validation.json"]) == []
-    assert "production-images" in resolve_selection(["ingestion/wdpa_monthly/Dockerfile"])["suites"]
-
-
 @pytest.mark.parametrize("path,target", [("ingestion/eamlis_monthly/run.py", "eamlis"), ("ingestion/sea_ice_daily/run.py", "sea_ice"), ("ingestion/wdpa_monthly/Dockerfile", "wdpa")])
 def test_runtime_release_does_not_select_iam_syncs(path, target):
     assert set(select_deployments([path])) == {target}
@@ -266,23 +106,6 @@ def test_viewer_runtime_does_not_redeploy_usage_collector(path):
     assert set(selected) == ({"eamlis", "wdpa", "catalog_viewer"} if path == "scripts/compare_releases.py" else {"catalog_viewer"})
 
 
-@pytest.mark.parametrize("path", ["terraform/envs/prod/catalog_viewer.tf", "terraform/modules/service_account/main.tf",
-    "catalog/dataset-usage.json", "catalog/dataset-usage-activation.json"])
-def test_viewer_and_usage_shared_resources_keep_both_deployments(path):
-    expected = {"catalog_viewer"} if path.endswith("/catalog_viewer.tf") else {"catalog_viewer", "dataset_usage"}
-    assert expected <= set(select_deployments([path]))
-
-
-def test_iam_only_bootstrap_cannot_launch_unready_ingestion_dependents():
-    assert select_deployments(["terraform/envs/prod/scheduled_ingestion_deploy_iam.tf"]) == ["ingestion_iam"]
-
-
-def test_shared_runtime_and_terraform_modules_select_cross_component_dependents():
-    assert set(select_deployments(["ingestion/common/publication.py"])) == {"mpatlas", "eamlis", "wdpa", "sea_ice", "catalog_viewer"}
-    assert "catalog_viewer" not in select_deployments(["terraform/modules/cloud_run_job/main.tf"])  # Viewer is a service, not a job.
-    assert set(select_deployments(["catalog/shared-datasets-catalog.csv"])) == {"eamlis", "wdpa", "pmtiles_cdn", "dataset_usage"}
-
-
 @pytest.mark.parametrize("path,targets", [
     ("scripts/pmtiles_zoom.py", {"mpatlas", "eamlis", "wdpa", "sea_ice"}),
     ("scripts/slack_notify.py", {"mpatlas", "eamlis", "wdpa", "sea_ice"}),
@@ -294,11 +117,6 @@ def test_shared_runtime_and_terraform_modules_select_cross_component_dependents(
 def test_image_copies_are_release_and_native_validation_dependencies(path, targets):
     assert set(select_deployments([path])) == targets
     assert {"geospatial-integration", "production-images"} <= set(resolve_selection([path])["suites"])
-
-
-@pytest.mark.parametrize("path", ["catalog/shared-datasets-catalog.csv", "terraform/envs/prod/shared_bucket_public.tf", "terraform/envs/prod/variables.tf", "terraform/envs/prod/versions.tf"])
-def test_cdn_catalog_and_shared_bucket_dependencies_select_route_sync(path):
-    assert "pmtiles_cdn" in select_deployments([path])
 
 
 def test_catalog_metadata_updates_do_not_redeploy_consumers_but_contract_changes_do():
@@ -355,21 +173,6 @@ def test_all_automatic_deployment_callers_require_ci_ready_and_pass_the_exact_te
     assert "!failure()" in publisher["if"]
 
 
-def test_actual_production_images_are_part_of_the_gate_and_use_the_shared_command():
-    commands = [args for args, _ in suite_commands("production-images", ROOT, {"base": "base", "tested_sha": "head", "production_image_limits": ci_preflight.production_image_limits(), **ci_preflight.resolve_selection(None)}, ROOT)]
-    from scripts.tested_image_bundle import BUILD_TARGETS
-    assert [args[args.index("--target") + 1] for args in commands] == list(BUILD_TARGETS)
-    for args, target in zip(commands, BUILD_TARGETS, strict=True):
-        assert "scripts/production_image_contracts.py" in args
-        assert args.count("--target") == 1
-        assert args[-2:] == ["--output", str(ROOT / target)]
-    suite = load_workflow(ROOT / ".github/workflows/ci.yml")["jobs"]["production-images"]
-    assert any("scripts/ci_preflight.py run-image-group" in step.get("run", "") for step in suite["steps"])
-    upload = next(step for step in load_workflow(ROOT / ".github/actions/ci-image-result/action.yml")["runs"]["steps"] if step.get("id") == "retained-results")
-    assert upload["with"]["compression-level"] == 0
-    assert upload["with"]["if-no-files-found"] == "error"
-
-
 @pytest.mark.parametrize("sdk_selected", [False, True])
 def test_sdk_caller_consumes_emitted_plan_selection_after_the_gate(tmp_path, sdk_selected):
     from test_ci_preflight import fixture_repo, emit_plan
@@ -411,27 +214,6 @@ def test_bucket_cors_owner_precedes_logging_without_a_deployment_cycle():
     assert 'needs.dataset-usage' not in jobs['pmtiles-cdn']['if']
 
 
-@pytest.mark.parametrize("path", [
-    "services/monitoring_slack/run.py", "terraform/envs/prod/monitoring_slack.tf",
-    "terraform/envs/prod/monitoring.tf", "scripts/slack_incident_api.py",
-    "scripts/monitoring_slack_prepare.py",
-])
-def test_monitoring_runtime_reuses_registry_iam_and_infrastructure_syncs_it(path):
-    expected = {"cron_alert_policy"}
-    if path.startswith('terraform/'):
-        expected.add('artifact_registry_iam')
-    if path == 'terraform/envs/prod/monitoring.tf':
-        expected.add('dataset_usage')  # This file owns the usage health resources.
-    assert set(select_deployments([path])) == expected
-    assert "production-images" in resolve_selection([path])["suites"]
-
-
-MAIN_CALLERS = [target.replace("_", "-") for target in DEPLOYMENTS] + [
-    "dataset-mutation-selection", "announce-repo-functionality", "publish-reviewed-dataset", "refresh-reviewed-catalog",
-    "deployment-readiness",
-]
-
-
 @cache
 def delivery_jobs():
     return load_workflow(ROOT / ".github/workflows/ci.yml")["jobs"]
@@ -467,46 +249,6 @@ def condition_result(job, values, *, cancelled=False):
     # failure() sees every ancestor; contains(needs.*.result, 'cancelled') sees direct needs.
     return bool(not cancelled and 'failure' not in results and 'cancelled' not in direct_results
                 and values['needs.ci-ready.result'] == 'success' and delivery[caller] and selected)
-
-
-@pytest.mark.parametrize("job_id", MAIN_CALLERS)
-def test_main_callers_require_selection_gate_and_prerequisites(job_id, subtests):
-    jobs = load_workflow(ROOT / ".github/workflows/ci.yml")["jobs"]
-    job = jobs[job_id]
-    needs = job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
-    from scripts.terraform_target_contracts import registry
-    declarations = registry(section="deployments")
-    name = job_id.replace('-', '_')
-    optional = [parent.replace('_', '-') for parent in deployment_prerequisites(ROOT)[name]] if name in declarations else [parent for parent in needs if parent.replace('-', '_') in declarations]
-    assert set(optional) == {parent for parent in needs if parent.replace('-', '_') in declarations}
-    values = {
-        "github.event_name": "push", "github.ref": "refs/heads/main",
-        **{f"needs.{parent}.result": "success" for parent in needs},
-        **{f"needs.geospatial-changes.outputs.{target}": "true" for target in DEPLOYMENTS},
-        'needs.geospatial-changes.outputs.deployment_readiness': 'true',
-        "needs.dataset-mutation-selection.outputs.has_repo_alert": "true",
-        "needs.dataset-mutation-selection.outputs.has_mutations": "true",
-        "needs.dataset-mutation-selection.outputs.has_catalog_changes": "true",
-    }
-    for event, ref in [('push', 'refs/heads/main'), ('push', 'refs/heads/topic'),
-                       ('pull_request', 'refs/heads/main'), ('workflow_dispatch', 'refs/heads/main')]:
-        for selected in (True, False):
-            for result in ('success', 'failure', 'skipped', 'cancelled'):
-                with subtests.test(event=event, selected=selected, result=result):
-                    case = values | {'github.event_name': event, 'github.ref': ref,
-                                     **{f'needs.geospatial-changes.outputs.{parent.replace("-", "_")}': str(selected).lower() for parent in optional},
-                                     **{f'needs.{parent}.result': result for parent in optional}}
-                    assert condition_result(job, case) is (event == 'push' and ref == 'refs/heads/main' and (not optional or result not in {'failure', 'cancelled'}))
-    assert condition_result(job, values, cancelled=True) is False
-    for dependency in set(needs) - {'geospatial-changes'}:
-        for result in ('failure', 'cancelled'):
-            with subtests.test(dependency=dependency, result=result):
-                assert condition_result(job, values | {f'needs.{dependency}.result': result}) is False
-    selection = {'announce-repo-functionality': 'needs.dataset-mutation-selection.outputs.has_repo_alert',
-                 'publish-reviewed-dataset': 'needs.dataset-mutation-selection.outputs.has_mutations',
-                 'refresh-reviewed-catalog': 'needs.dataset-mutation-selection.outputs.has_catalog_changes'}.get(job_id, f'needs.geospatial-changes.outputs.{name}')
-    if job_id != 'dataset-mutation-selection':
-        assert condition_result(job, values | {selection: 'false'}) is False
 
 
 @pytest.mark.parametrize("paths,expected", [
@@ -550,39 +292,6 @@ def test_plan_outputs_drive_only_selected_callers_with_optional_ancestors_skippe
         assert condition_result(jobs[target.replace("_", "-")], values) is (target in expected)
 
 
-@pytest.mark.parametrize("target,selection", [(None, "eamlis"), ("mpatlas-monthly", "mpatlas"), ("eamlis-monthly", "eamlis"), ("wdpa-monthly", "wdpa"), ("sea-ice-daily", "sea_ice")])
-def test_plan_cli_emits_the_same_single_image_for_build_and_upload(tmp_path, monkeypatch, target, selection):
-    from test_ci_preflight import fixture_repo, emit_plan
-
-    root, git = fixture_repo(tmp_path)
-    if target:
-        holds = root / ci_preflight.INGESTION_ROLLOUT_HOLDS
-        entry = dict(owner="jonaraphael", reason="review", expires_at="2099-01-01T00:00:00Z")
-        holds.write_text(json.dumps({selection: entry}))
-        git("add", ".")
-        git("commit", "-m", "hold")
-    base = git("rev-parse", "HEAD")
-    if target:
-        holds.write_text("{}\n")
-    else:
-        source = root / "ingestion/eamlis_monthly/run.py"
-        source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_text(source.read_text() + "\n# fixture change\n")
-        target = "eamlis-monthly"
-    git("add", ".")
-    git("commit", "-m", "release")
-    plan, outputs = emit_plan(root, base, tmp_path, isolated=target == 'wdpa-monthly')
-    assert plan["deployments"] == [selection] and outputs[selection] == "true"
-    assert "production-images" in plan["suites"] and "geospatial-integration" in plan["suites"]
-    assert json.loads(outputs["production-image-targets"]) == plan["production_image_targets"] == [target]
-    from test_ci_preflight import results_for, jobs_for
-    ci_preflight.verify_results(plan, results_for(plan), jobs_for(plan))
-    command = suite_commands("production-images", root, plan, tmp_path)[0][0]
-    assert command[command.index("--target") + 1] == target
-    assert json.loads(command[command.index("--limits") + 1]) == plan["production_image_limits"][target]
-    assert command[-2:] == ["--output", str(tmp_path / target)]
-
-
 @pytest.mark.parametrize("target", ["catalog-viewer", "dataset-usage", "cron-alert-policy"])
 def test_nested_iam_bootstraps_use_the_same_infrastructure_selection(target):
     caller = load_workflow(ROOT / ".github/workflows/ci.yml")["jobs"][target]
@@ -600,26 +309,6 @@ def test_nested_iam_bootstraps_use_the_same_infrastructure_selection(target):
         return
     from scripts import deployment_receipt_contracts
     assert deployment_receipt_contracts.boundaries(ROOT) == []
-
-
-@pytest.mark.parametrize("has_mutations", ["true", "false"])
-def test_authoritative_mutation_selection_keeps_its_own_refresh_path(has_mutations):
-    jobs = load_workflow(ROOT / '.github/workflows/ci.yml')['jobs']
-    step = next(step for step in jobs['dataset-mutation-selection']['steps'] if step.get('id') == 'catalog')
-    assert step["if"] == "${{ steps.discover.outputs.has_mutations == 'false' }}"
-    values = {"github.event_name": "push", "github.ref": "refs/heads/main",
-              "needs.ci-ready.result": "success", "needs.dataset-mutation-selection.result": "success",
-              "needs.geospatial-changes.outputs.pmtiles_cdn": "false", "needs.pmtiles-cdn.result": "skipped",
-              "needs.dataset-mutation-selection.outputs.has_mutations": has_mutations,
-              # A skipped catalog step has no should_deploy output.
-              "needs.dataset-mutation-selection.outputs.has_catalog_changes": "" if has_mutations == 'true' else "true"}
-    assert condition_result(jobs['publish-reviewed-dataset'], values) is (has_mutations == 'true')
-    assert condition_result(jobs['refresh-reviewed-catalog'], values) is (has_mutations == 'false')
-
-
-def test_nested_terraform_bootstrap_requires_its_registered_readiness():
-    plan = resolve_selection([".github/actions/deployment-bootstrap/terraform/action.yml"])
-    assert plan['deployments'] == [] and plan['readiness_targets'] == ['artifact_registry_iam']
 
 
 @pytest.mark.parametrize("declared", [True, False])

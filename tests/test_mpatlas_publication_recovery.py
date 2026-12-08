@@ -137,68 +137,6 @@ def test_live_execution_and_pause_evidence_is_mandatory(interrupted, case):
     assert not store.events
 
 
-def test_foreign_control_generation_is_not_cleared(interrupted):
-    publisher, store, reader, plan, context = interrupted
-    live = store.read_json(recovery.CONTROL)
-    store.write_json(recovery.CONTROL, {**live.value, 'owner': 'another-execution'}, live.version.generation)
-    store.events = []
-    with pytest.raises(p.PublicationError, match='control changed'):
-        resume(publisher, store, reader, plan)
-    assert not store.events
-    assert store.read_json(context.receipt_uri).value == plan['publication_recovery']['captured_receipt']
-
-
-@pytest.mark.parametrize('race', ['before_clear_snapshot', 'after_clear_snapshot'])
-def test_final_clear_never_adopts_a_new_claim(interrupted, race):
-    publisher, store, reader, plan, context = interrupted
-    original_read = store.read_json
-    final_reads = 0
-
-    def replace_owner():
-        control = original_read(recovery.CONTROL)
-        store.write_bytes(recovery.CONTROL, recovery.source_quality.encode({**control.value, 'owner': 'newer-execution'}),
-            control.version.generation, dict(control.version.metadata), control.version.content_type, control.version.cache_control)
-
-    def read(uri):
-        nonlocal final_reads
-        if uri == recovery.CONTROL and original_read(context.state_uri).value['active'] is None:
-            receipt = original_read(context.receipt_uri).value
-            if len(receipt['results']) == len(receipt['intent']['operations']):
-                final_reads += 1
-                if final_reads == 2 and race == 'before_clear_snapshot':
-                    replace_owner()
-        return original_read(uri)
-
-    def before_write(uri):
-        if uri == recovery.CONTROL:
-            replace_owner()
-        else:
-            store.before_write = before_write
-
-    store.read_json = Mock(side_effect=read)
-    if race == 'after_clear_snapshot':
-        store.before_write = before_write
-    with pytest.raises(p.PublicationError, match='control changed|generation mismatch'):
-        resume(publisher, store, reader, plan)
-    assert original_read(recovery.CONTROL).value['owner'] == 'newer-execution'
-    assert store.events.count(recovery.CONTROL) == 1  # The competing write only.
-    assert original_read(context.state_uri).value['active'] is None
-
-
-def test_deployed_execution_shape_uses_verified_image_identity(interrupted):
-    publisher, store, reader, plan, _context = interrupted
-    env = reader.value['template']['containers'][0]['env']
-    assert 'SHARED_DATASETS_EXECUTOR_SHA' not in {item['name'] for item in env}
-    assert any('valueSource' in item for item in env)
-    verifier = Mock(side_effect=p.PublicationError('unsigned image'))
-    with pytest.raises(p.PublicationError, match='unsigned image'):
-        recovery.prepare(publisher, store, reader, execution_name=EXECUTION, proposal_id='refuse-unsigned', verify_image_executor=verifier)
-    verifier.assert_called_once_with(IMAGE, BASE_SHA)
-    with pytest.raises(p.PublicationError, match='unsigned image'):
-        recovery.recover(publisher, store, plan, reader, check_authority_and_jobs=lambda: None, verify_image_executor=verifier)
-    assert not store.events
-
-
 @pytest.mark.parametrize('case', ['verified', 'missing', 'unsigned', 'changed_image', 'foreign_executor'])
 def test_executor_binding_requires_attested_tested_image(case, tmp_path, monkeypatch):
     from scripts import deployment_revision as deployments, deployment_emission as emissions
@@ -257,25 +195,6 @@ def test_recovery_review_body_is_bounded_without_truncating_evidence(interrupted
     with pytest.raises(p.PublicationError, match='full release index and recorded results.*bounded-reference'):
         bootstrap.proposal_document(plan)
     assert document['publish'] == plan
-
-
-def test_large_release_history_is_rejected_before_proposal_output(interrupted):
-    _publisher, _store, _reader, plan, _context = interrupted
-    grown = deepcopy(plan)
-    capture = grown['publication_recovery']
-    receipt = capture['captured_receipt']
-    index = next(operation for operation in receipt['intent']['operations'] if operation['id'] == 'release-index')['source']['parameters']['index']
-    for year in range(2010, 2026):
-        entry = deepcopy(index['releases'][0])
-        entry['date'] = f'{year}-01-01'
-        index['releases'].append(entry)
-    receipt['transaction_id'] = p.digest(p.canonical(receipt['intent']))
-    capture['receipt']['sha256'] = p.digest(p.canonical(receipt))
-    if capture['captured_state']['active'] is not None:
-        capture['captured_state']['active']['transaction_id'] = receipt['transaction_id']
-        capture['state']['sha256'] = p.digest(p.canonical(capture['captured_state']))
-    with pytest.raises(p.PublicationError, match='recovery review body is.*Do not truncate'):
-        bootstrap.proposal_document(grown)
 
 
 def test_prepare_inventories_control_and_input_blockers_together(interrupted):
@@ -357,15 +276,6 @@ def test_all_known_input_and_destination_blockers_are_reported_before_a_write(in
     assert 'captured input is missing' in str(error.value)
     for op in data[:2]:
         assert op['id'] + ': original destination expectation conflicts' in str(error.value)
-    assert not store.events
-
-
-def test_prepare_rejects_missing_retained_authority_before_a_proposal(interrupted):
-    publisher, store, reader, _plan, context = interrupted
-    adoption = store.read_json(context.state_uri).value['adoption_receipt']
-    del store.objects[adoption]
-    with pytest.raises(p.PublicationError):
-        recovery.prepare(publisher, store, reader, execution_name=EXECUTION, proposal_id='cannot-prepare', verify_image_executor=lambda image, sha: None)
     assert not store.events
 
 

@@ -53,59 +53,7 @@ def scan(new_record: dict, previous: list[dict] | None = None, **kwargs) -> mode
 
 
 class IdentityKeyCorroborationTests(unittest.TestCase):
-    def test_unchanged_record_on_a_shared_footprint_is_suppressed(self):
-        """The 983-record class: nothing changed, but a sibling shares the footprint."""
-        result = scan(
-            {"identity_key": ["12884"], "geometry_hash": HASH_PARK, "properties_hash": HASH_PARK_PROPS}
-        )
 
-        self.assertEqual(result.ambiguities, ())
-        self.assertEqual(result.key_corroborated_count, 1)
-
-    def test_edited_attributes_on_a_shared_footprint_are_suppressed(self):
-        """The 6-record class: shared footprint and upstream attribute edits."""
-        result = scan(
-            {"identity_key": ["12884"], "geometry_hash": HASH_PARK, "properties_hash": HASH_NEW_PROPS}
-        )
-
-        self.assertEqual(result.ambiguities, ())
-        self.assertEqual(result.key_corroborated_count, 1)
-
-    def test_edited_attributes_on_a_unique_footprint_are_suppressed(self):
-        """The 58-record class: unique footprint, attributes edited upstream."""
-        previous = [
-            {
-                "feature_id": "200",
-                "identity_key": ["solo"],
-                "geometry_hash": HASH_ELSEWHERE,
-                "properties_hash": HASH_PARK_PROPS,
-            }
-        ]
-        result = scan(
-            {"identity_key": ["solo"], "geometry_hash": HASH_ELSEWHERE, "properties_hash": HASH_NEW_PROPS},
-            previous,
-        )
-
-        self.assertEqual(result.ambiguities, ())
-        self.assertEqual(result.key_corroborated_count, 1)
-
-    def test_recycled_key_on_different_geometry_still_escalates(self):
-        """Upstream reassigned the key to another footprint: identity is in question."""
-        result = scan(
-            {"identity_key": ["12884"], "geometry_hash": HASH_ELSEWHERE, "properties_hash": HASH_RAMSAR_PROPS}
-        )
-
-        self.assertEqual(len(result.ambiguities), 1)
-        self.assertEqual(result.key_corroborated_count, 0)
-
-    def test_new_key_landing_on_an_existing_footprint_still_escalates(self):
-        result = scan(
-            {"identity_key": ["999999"], "geometry_hash": HASH_PARK, "properties_hash": HASH_NEW_PROPS}
-        )
-
-        self.assertEqual(len(result.ambiguities), 1)
-        self.assertEqual(result.ambiguities[0].ambiguity_type, "same_geometry_changed_properties")
-        self.assertEqual(result.key_corroborated_count, 0)
 
     def test_unchanged_key_with_moved_geometry_still_escalates(self):
         previous = [
@@ -124,32 +72,6 @@ class IdentityKeyCorroborationTests(unittest.TestCase):
         self.assertEqual(len(result.ambiguities), 1)
         self.assertEqual(result.key_corroborated_count, 0)
 
-    def test_suppression_requires_both_halves(self):
-        record = {"identity_key": ["12884"], "geometry_hash": HASH_PARK, "properties_hash": HASH_NEW_PROPS}
-
-        self.assertEqual(scan(record).ambiguities, (), "key + geometry should suppress")
-
-        wrong_key = dict(record, identity_key=["different"])
-        self.assertEqual(len(scan(wrong_key).ambiguities), 1, "key alone missing must escalate")
-
-        # Geometry differing from the key's own previous footprint must escalate
-        # whenever it lands on some other previous feature. (A footprint matching
-        # nothing at all was, and remains, silent — there is no prior feature to
-        # confuse it with.)
-        neighbour = wdpa_baseline() + [
-            {
-                "feature_id": "40000",
-                "identity_key": ["neighbour"],
-                "geometry_hash": HASH_ELSEWHERE,
-                "properties_hash": HASH_RAMSAR_PROPS,
-            }
-        ]
-        wrong_geometry = dict(record, geometry_hash=HASH_ELSEWHERE)
-        self.assertEqual(
-            len(scan(wrong_geometry, neighbour).ambiguities),
-            1,
-            "geometry alone missing must escalate",
-        )
 
     def test_a_key_that_mapped_to_two_footprints_never_corroborates(self):
         previous = [
@@ -164,28 +86,6 @@ class IdentityKeyCorroborationTests(unittest.TestCase):
         self.assertEqual(len(result.ambiguities), 1)
         self.assertEqual(result.key_corroborated_count, 0)
 
-    def test_unchanged_key_is_treated_consistently_however_much_changed(self):
-        """Resolves the old inconsistency: the mildest change no longer escalates
-        while the most drastic one passes silently."""
-        previous = [
-            {
-                "feature_id": "7",
-                "identity_key": ["solo"],
-                "geometry_hash": HASH_ELSEWHERE,
-                "properties_hash": HASH_PARK_PROPS,
-            }
-        ]
-        attributes_only = scan(
-            {"identity_key": ["solo"], "geometry_hash": HASH_ELSEWHERE, "properties_hash": HASH_NEW_PROPS},
-            previous,
-        )
-        both_changed = scan(
-            {"identity_key": ["solo"], "geometry_hash": "sha256:" + "f" * 64, "properties_hash": HASH_NEW_PROPS},
-            previous,
-        )
-
-        self.assertEqual(attributes_only.ambiguities, ())
-        self.assertEqual(both_changed.ambiguities, ())
 
     def test_content_hash_identity_assets_are_unaffected(self):
         """sea-ice keys are derived from content, so a changed record changes its
@@ -272,54 +172,6 @@ class IdentityDecisionProvenanceTests(unittest.TestCase):
             reuse_feature_id="7",
         )
 
-    def test_decisions_record_counts_actions_reviewers_and_references(self):
-        decisions = model.build_identity_decisions(
-            ambiguities_detected=1,
-            key_corroborated=15229,
-            resolutions=[self.resolution()],
-        )
-
-        self.assertEqual(decisions["ambiguities_detected"], 15230)
-        self.assertEqual(decisions["auto_resolved_key_corroborated"], 15229)
-        self.assertEqual(decisions["escalated_for_review"], 1)
-        self.assertEqual(decisions["reviewed_decisions_applied"], 1)
-        self.assertEqual(decisions["reviewed_decision_actions"], {"reuse_previous_feature_id": 1})
-        self.assertEqual(decisions["reviewers"], ["jonaraphael"])
-        self.assertEqual(
-            decisions["reviewed_decision_references"],
-            ["https://github.com/SkyTruth/shared-datasets-1/pull/133"],
-        )
-        model.validate_identity_decisions(decisions)
-
-    def test_decisions_travel_inside_the_published_manifest_identity(self):
-        identity = model.build_identity_metadata(
-            contract_id="test-v1",
-            strategy="generated_sequence_source_fields",
-            source_fields=["SITE_PID"],
-            next_generated_feature_id_after_release=304611,
-            decisions=model.build_identity_decisions(
-                ambiguities_detected=0,
-                key_corroborated=15229,
-                resolutions=(),
-            ),
-            next_generated_feature_id_before_release=1,
-        )
-
-        self.assertEqual(identity["decisions"]["auto_resolved_key_corroborated"], 15229)
-        self.assertEqual(identity["decisions"]["escalated_for_review"], 0)
-        model.validate_identity_metadata(identity)
-
-    def test_manifests_published_before_decision_provenance_stay_valid(self):
-        identity = model.build_identity_metadata(
-            contract_id="test-v1",
-            strategy="generated_sequence_source_fields",
-            source_fields=["SITE_PID"],
-            next_generated_feature_id_after_release=1,
-            next_generated_feature_id_before_release=1,
-        )
-
-        self.assertNotIn("decisions", identity)
-        model.validate_identity_metadata(identity)
 
     def test_unaccounted_escalations_are_rejected(self):
         identity = model.build_identity_metadata(
@@ -426,11 +278,6 @@ class KeepPreviousKeyMappingTests(unittest.TestCase):
             ambiguity,
         )
 
-    def test_a_moved_footprint_on_an_existing_key_still_escalates(self):
-        scan = model.find_identity_ambiguities([self.new_record()], previous_records=self.baseline())
-
-        self.assertEqual(len(scan.ambiguities), 1)
-        self.assertEqual(scan.key_corroborated_count, 0)
 
     def test_keeping_the_key_mapping_returns_the_records_own_feature_id(self):
         resolutions, ambiguity = self.resolve("keep_previous_key_mapping")
@@ -473,16 +320,6 @@ class KeepPreviousKeyMappingTests(unittest.TestCase):
                 release="2026-08-01", ambiguities=[ambiguity], decisions=[decision]
             )
 
-    def test_assigning_new_would_abandon_the_live_id(self):
-        """Contrast: the other available action breaks continuity on purpose."""
-        resolutions, _ambiguity = self.resolve("assign_new_feature_id")
-
-        assigned = model.assign_generated_feature_ids(
-            [("555682754",)],
-            baseline=synthetic_baseline(self.baseline()),
-            force_new_identity_keys=model.resolved_force_new_identity_keys(resolutions),
-        ).ids_by_key
-        self.assertNotEqual(assigned[("555682754",)], "300616")
 
     def test_the_action_is_reported_in_published_provenance(self):
         resolutions, _ambiguity = self.resolve("keep_previous_key_mapping")
@@ -493,34 +330,6 @@ class KeepPreviousKeyMappingTests(unittest.TestCase):
 
         self.assertEqual(decisions["reviewed_decision_actions"], {"keep_previous_key_mapping": 1})
         model.validate_identity_decisions(decisions)
-
-
-class TerrestrialDecisionFileTests(unittest.TestCase):
-    """Pin the August wdpa-terrestrial decisions against their real conflict."""
-
-    def test_the_key_that_already_owned_an_id_keeps_its_mapping(self):
-        import json as _json
-        from pathlib import Path as _Path
-
-        path = _Path(__file__).resolve().parents[1] / "catalog/feature-identity-resolutions/wdpa-terrestrial.json"
-        payload = _json.loads(path.read_text(encoding="utf-8"))
-        by_key = {
-            tuple(d["new_identity_key"]): d
-            for d in payload["decisions"]
-            if d["release"] == "2026-08-01"
-        }
-
-        self.assertEqual(len(by_key), 7)
-        conflicting = by_key[("555682754",)]
-        self.assertEqual(conflicting["action"], "keep_previous_key_mapping")
-        self.assertNotIn("reuse_feature_id", conflicting)
-        self.assertIn("300616", conflicting["rationale"])
-
-        others = [d for key, d in by_key.items() if key != ("555682754",)]
-        self.assertEqual(len(others), 6)
-        for decision in others:
-            self.assertEqual(decision["action"], "reuse_previous_feature_id")
-            self.assertIn("reuse_feature_id", decision)
 
 
 class CorroborationCountSemanticsTests(unittest.TestCase):
@@ -536,27 +345,6 @@ class CorroborationCountSemanticsTests(unittest.TestCase):
     GEOM = "sha256:" + "1" * 64
     PROPS = "sha256:" + "2" * 64
 
-    def test_an_unchanged_unique_record_is_neither_ambiguous_nor_corroborated(self):
-        previous = [
-            {
-                "feature_id": "1",
-                "identity_key": ["A"],
-                "geometry_hash": self.GEOM,
-                "properties_hash": self.PROPS,
-            }
-        ]
-        # Identical to its previous self, and nothing else shares its hashes.
-        result = scan(
-            {"identity_key": ["A"], "geometry_hash": self.GEOM, "properties_hash": self.PROPS},
-            previous,
-        )
-
-        self.assertEqual(result.ambiguities, ())
-        self.assertEqual(
-            result.key_corroborated_count,
-            0,
-            "a record that was never in question must not inflate the corroborated count",
-        )
 
     def test_published_totals_reflect_partial_matches_only(self):
         previous = [

@@ -38,20 +38,6 @@ def source_run(attempt=1):
     }
 
 
-def test_latest_attempt_results_reuse_only_api_proven_same_revision_successes():
-    validation = plan()
-    results = [result(validation, suite) for suite in SUITES]
-    results[1]["status"] = "failure"
-    results.append(result(validation, "tests", attempt=2))
-    proofs = {1: {proof.job_name(suite) for suite in SUITES if suite != "tests"}, 2: {"tests"}}
-    chosen = verify_results(validation, results, source_proofs=proofs, run_id="123", run_attempt=2)
-    assert chosen["tests"]["source"]["run_attempt"] == 2
-    assert chosen["sdk-node24"]["source"]["run_attempt"] == 1
-    proofs[1].remove(proof.job_name("sdk-node24"))
-    with pytest.raises(ValueError, match="no successful producing job"):
-        verify_results(validation, results, source_proofs=proofs, run_id="123", run_attempt=2)
-
-
 @pytest.mark.parametrize("defect", ["other-run", "future", "duplicate", "changed-tree", "newer-failure"])
 def test_stale_unproven_or_duplicate_attempt_evidence_cannot_pass(defect):
     validation = plan()

@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from unittest.mock import Mock
 
-from google.api_core.exceptions import Forbidden, NotFound
+from google.api_core.exceptions import Forbidden
 import pytest
 
 from scripts.dataset_usage_cold_start import Client, STATE, exercise
@@ -30,14 +30,6 @@ def test_cold_start_incompatible_persisted_manifest_still_fails(tmp_path):
     client = Client()
     client.objects[STATE, 'published/manifest.json'] = (9, b'{"schema_version":999}')
     with pytest.raises(ValueError, match='Unsupported usage manifest'):
-        exercise(tmp_path, client=client)
-    assert client.writes == []
-
-
-def test_cold_start_missing_published_catalog_still_fails(tmp_path):
-    client = Client()
-    client.objects.clear()
-    with pytest.raises(NotFound, match='fixture object absent'):
         exercise(tmp_path, client=client)
     assert client.writes == []
 

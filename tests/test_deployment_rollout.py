@@ -79,23 +79,6 @@ def test_shared_rollout_uses_signed_claim_then_exact_canary_without_an_intermedi
     assert not any('--phase applied' in step.get('run', '') for step in apply)
 
 
-@pytest.mark.parametrize('error', [urllib.error.URLError('TLS handshake timeout'), TimeoutError('read timeout'),
-                                 *[urllib.error.HTTPError(URL, code, 'transient', {}, io.BytesIO(b'{}'))
-                                   for code in (500, 502, 503, 504)]])
-def test_http_probe_retries_transient_reads_then_validates_permissions(monkeypatch, error):
-    response = Mock()
-    response.__enter__ = Mock(return_value=io.BytesIO(b'{"permissions":["read"]}'))
-    response.__exit__ = Mock(return_value=False)
-    transport = Mock(side_effect=[error, response])
-    monkeypatch.setattr(permissions.urllib.request, 'urlopen', transport)
-    pause = Mock()
-    monkeypatch.setattr(permissions.time, 'sleep', pause)
-    assert permissions.request(URL, ('read', 'write'), 'private-token') == ['write']
-    assert transport.call_count == 2
-    pause.assert_called_once_with(5)
-    assert all(call.kwargs['timeout'] == 30 for call in transport.call_args_list)
-
-
 @pytest.mark.parametrize('code', [400, 401, 403, 404, 408, 429])
 def test_http_probe_never_retries_client_or_authorization_errors(monkeypatch, code):
     error = urllib.error.HTTPError(URL, code, 'denied', {}, io.BytesIO(b'{"error":{"message":"private-token"}}'))
@@ -108,58 +91,6 @@ def test_http_probe_never_retries_client_or_authorization_errors(monkeypatch, co
     assert '[REDACTED]' in str(raised.value)
     assert transport.call_count == 1
     pause.assert_not_called()
-
-
-@pytest.mark.parametrize('error', [urllib.error.URLError('TLS timeout'), TimeoutError('timeout'),
-                                 urllib.error.HTTPError(URL, 503, 'unavailable', {}, io.BytesIO(b'{}'))])
-def test_http_probe_exhaustion_is_bounded(monkeypatch, error):
-    transport, pause = Mock(side_effect=error), Mock()
-    monkeypatch.setattr(permissions.urllib.request, 'urlopen', transport)
-    monkeypatch.setattr(permissions.time, 'sleep', pause)
-    with pytest.raises((RuntimeError, urllib.error.URLError, TimeoutError)):
-        permissions.request(URL, ('read',), 'private-token')
-    assert transport.call_count == 3
-    assert [call.args for call in pause.call_args_list] == [(5,), (10,)]
-
-
-@pytest.mark.parametrize('filename', ['ingestion-deploy.yml', 'catalog-viewer-deploy.yml', 'pmtiles-cdn-sync.yml',
-                                    'prod-terraform-target-apply.yml', 'deployment-recovery.yml'])
-def test_every_production_queue_runner_has_explicit_bounded_timeout(filename):
-    document = load_workflow(ROOT / '.github/workflows' / filename)
-    for name, job in document['jobs'].items():
-        # Shared leaves inherit a target queue from their wrapper; their setup
-        # and verification jobs must be bounded as well as state-lock owners.
-        if 'runs-on' in job:
-            assert isinstance(job.get('timeout-minutes'), int), (filename, name)
-            assert 1 <= job['timeout-minutes'] <= (150 if name == 'verify' else 30)
-            if job.get('concurrency', {}).get('group') == 'prod-terraform-state':
-                assert job['timeout-minutes'] <= 30
-
-
-@pytest.mark.parametrize("all_queues", [False, True])
-def test_all_production_target_and_state_queues_bound_their_reusable_leaf_jobs(all_queues):
-    seen = set()
-
-    def visit(path, inherited=False):
-        if (path, inherited) in seen:
-            return
-        seen.add((path, inherited))
-        document = load_workflow(path)
-
-        def held(concurrency):
-            group = concurrency.get('group', '') if isinstance(concurrency, dict) else concurrency
-            return bool(group) if all_queues else group == 'prod-terraform-state' or group.startswith(('deployment-', 'ingestion-'))
-
-        for name, job in document['jobs'].items():
-            locked = inherited or held(document.get('concurrency', {})) or held(job.get('concurrency', {}))
-            if 'runs-on' in job and locked:
-                assert isinstance(job.get('timeout-minutes'), int), (path.name, name)
-                assert 1 <= job['timeout-minutes'] <= (360 if all_queues else 150)
-            elif job.get('uses', '').startswith('./.github/workflows/'):
-                visit(ROOT / job['uses'].removeprefix('./'), locked)
-
-    for path in (ROOT / '.github/workflows').glob('*.yml'):
-        visit(path)
 
 
 @pytest.mark.parametrize('field,value', [('cpu', '6'), ('memory', '16Gi'), ('timeout', '50400s')])

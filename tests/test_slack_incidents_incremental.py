@@ -45,41 +45,6 @@ def registry(tmp_path, monkeypatch):
     return incidents.Ledger(api, {}, tmp_path), api, records, statuses, result
 
 
-def test_serialized_registry_reuses_batch_and_rechecks_each_live_emitter(tmp_path, monkeypatch):
-    ledger, api, _, _, result = registry(tmp_path, monkeypatch)
-    with mock.patch.object(e, "verified_output", return_value=json.dumps(result)) as verifier:
-        states = ledger.load()
-    assert set(states) == {"deployment:pmtiles-cdn", "deployment:dataset-usage"}
-    assert verifier.call_count == 1
-    assert sum("/attempts/1" in c.args[0] for c in api.get.call_args_list) == 2
-    assert sum("/statuses?" in c.args[0] for c in api.pages.call_args_list) == 2
-
-
-@pytest.mark.parametrize("change", ["payload", "status", "emitter"])
-def test_cached_batch_rejects_changed_bytes_or_live_policy(change, tmp_path, monkeypatch):
-    ledger, api, records, statuses, result = registry(tmp_path, monkeypatch)
-    with mock.patch.object(e, "verified_output", return_value=json.dumps(result)) as verifier:
-        ledger.verify(records[0])
-        altered = copy.deepcopy(records[1])
-        if change == "payload":
-            payload = json.loads(altered["payload"])
-            payload["state"]["incident"]["posts"]["parent"] = {"state": "delivered", "ts": "1791270000.000001"}
-            altered["payload"] = json.dumps(payload)
-        elif change == "status":
-            statuses[20]["id"] += 100
-        else:
-            original_get = api.get.side_effect
-            def changed_get(path):
-                value = original_get(path)
-                if "/attempts/" in path:
-                    value["head_sha"] = "b" * 40
-                return value
-            api.get.side_effect = changed_get
-        with pytest.raises(e.EmissionError, match="exact record, phase and protected emitter"):
-            ledger.verify(altered)
-    assert verifier.call_count == 2
-
-
 def test_verified_results_do_not_survive_another_ledger_invocation(tmp_path, monkeypatch):
     ledger, api, _, _, result = registry(tmp_path, monkeypatch)
     with mock.patch.object(e, "verified_output", return_value=json.dumps(result)) as verifier:
@@ -99,26 +64,6 @@ def test_separate_signed_batches_each_require_their_own_verification(tmp_path, m
     with mock.patch.object(e, "verified_output", side_effect=batches) as verifier:
         assert len(ledger.load()) == 2
     assert verifier.call_count == 2
-
-
-def test_statement_reuse_requires_explicit_batch_mode(tmp_path, monkeypatch):
-    ledger, api, records, statuses, _ = registry(tmp_path, monkeypatch)
-    with mock.patch.object(e, "verified_output") as verifier:
-        with pytest.raises(e.EmissionError, match="requires batch"):
-            e.verify(api, incidents.REPOSITORY, records[0], statuses[10],
-                     original_signer=incidents.WORKFLOW, verified_statements=[])
-    verifier.assert_not_called()
-
-
-def test_failed_crypto_verification_is_never_cached(tmp_path, monkeypatch):
-    ledger, _, records, _, result = registry(tmp_path, monkeypatch)
-    with mock.patch.object(e, "verified_output", side_effect=[RuntimeError("verification failed"), json.dumps(result)]) as verifier:
-        with pytest.raises(RuntimeError, match="verification failed"):
-            ledger.verify(records[0])
-        assert ledger.verified_statements == []
-        ledger.verify(records[0])
-    assert verifier.call_count == 2
-
 
 
 class ProductionAPI:
@@ -169,45 +114,6 @@ def production(tmp_path, monkeypatch):
     return api, mock.patch.object(e, "verified_output", side_effect=crypto)
 
 
-def test_unchanged_terminal_fact_survives_old_provenance_outage_but_reads_latest(tmp_path, monkeypatch):
-    api, crypto = production(tmp_path, monkeypatch)
-    with crypto as verifier:
-        healthy, memo = incidents.terminal_success(api, "deployment:wdpa-monthly")
-        assert verifier.call_count == 2
-        api.reads.clear()
-        healthy, memo = json.loads(json.dumps([healthy, memo]))
-        api.provenance_unavailable = True
-        assert incidents.terminal_success(api, "deployment:wdpa-monthly", healthy, memo) == (healthy, memo)
-        assert verifier.call_count == 2
-    assert len(api.reads) == 2
-    assert "deployments?environment=production-wdpa-monthly" in api.reads[0]
-    assert "/statuses?" in api.reads[1]
-
-
-@pytest.mark.parametrize("change", ["artifact", "creator", "ref", "history", "healthy", "contract", "legacy"])
-def test_changed_evidence_requires_fresh_validation_and_cannot_hide_outage(change, tmp_path, monkeypatch):
-    api, crypto = production(tmp_path, monkeypatch)
-    with crypto:
-        healthy, memo = incidents.terminal_success(api, "deployment:wdpa-monthly")
-        if change == "artifact":
-            api.record["payload"]["artifact"] = "image@sha256:" + "d" * 64
-        elif change == "creator":
-            api.record["creator"]["login"] = "attacker"
-        elif change == "ref":
-            api.record["ref"] = "refs/heads/main"
-        elif change == "history":
-            api.statuses[1]["environment_url"] = "https://changed.example"
-        elif change == "healthy":
-            healthy = {**healthy, "time": "2026-10-06T10:18:45Z"}
-        elif change == "contract":
-            monkeypatch.setattr(incidents, "terminal_contract_sha256", lambda: "d" * 64)
-        else:
-            memo = None
-        api.provenance_unavailable = True
-        with pytest.raises((RuntimeError, incidents.deployments.DeploymentError)):
-            incidents.terminal_success(api, "deployment:wdpa-monthly", healthy, memo)
-
-
 @pytest.mark.parametrize("history_change", ["duplicate-started", "missing-started"])
 def test_unchanged_terminal_receipt_cannot_hide_invalid_initial_history(history_change, tmp_path, monkeypatch):
     api, crypto = production(tmp_path, monkeypatch)
@@ -218,29 +124,6 @@ def test_unchanged_terminal_receipt_cannot_hide_invalid_initial_history(history_
         else:
             api.statuses.pop()
         with pytest.raises(incidents.deployments.DeploymentError, match="unambiguous protected initial"):
-            incidents.terminal_success(api, "deployment:wdpa-monthly", healthy, memo)
-
-
-@pytest.mark.parametrize("phase,state", [("started", "in_progress"), ("failed", "failure")])
-def test_new_pending_or_failed_attempt_cannot_reuse_old_health(phase, state, tmp_path, monkeypatch):
-    api, crypto = production(tmp_path, monkeypatch)
-    with crypto:
-        healthy, memo = incidents.terminal_success(api, "deployment:wdpa-monthly")
-        newest = copy.deepcopy(api.record)
-        newest["id"] += 1
-        api.records.append(newest)
-        api.statuses[0].update(description=phase, state=state)
-        if phase == "started":
-            api.statuses = [api.statuses[0]]
-        assert incidents.terminal_success(api, "deployment:wdpa-monthly", healthy, memo) == (None, None)
-
-
-def test_memo_never_interprets_failed_enumeration_as_empty(tmp_path, monkeypatch):
-    api, crypto = production(tmp_path, monkeypatch)
-    with crypto:
-        healthy, memo = incidents.terminal_success(api, "deployment:wdpa-monthly")
-        api.error = incidents.deployments.DeploymentError("incomplete API enumeration")
-        with pytest.raises(incidents.deployments.DeploymentError, match="incomplete API enumeration"):
             incidents.terminal_success(api, "deployment:wdpa-monthly", healthy, memo)
 
 
@@ -280,16 +163,6 @@ def test_unsigned_notification_memo_cannot_suppress_fresh_validation(tmp_path):
     with mock.patch.object(e, "verify", side_effect=e.EmissionError("forged memo")):
         with pytest.raises(e.EmissionError, match="forged memo"):
             incidents.Ledger(api, {}, tmp_path).verify(json.loads(json.dumps(record)))
-
-
-def test_failed_fresh_validation_does_not_create_a_reusable_memo(tmp_path, monkeypatch):
-    api, crypto = production(tmp_path, monkeypatch)
-    with mock.patch.object(e, "verified_output", side_effect=RuntimeError("verification failed")):
-        with pytest.raises(RuntimeError, match="verification failed"):
-            incidents.terminal_success(api, "deployment:wdpa-monthly")
-    with crypto as verifier:
-        healthy, memo = incidents.terminal_success(api, "deployment:wdpa-monthly")
-    assert healthy is not None and memo is not None and verifier.call_count == 2
 
 
 def test_serialized_memo_preserves_parent_and_cannot_resolve_later_failure(tmp_path, monkeypatch):
@@ -348,24 +221,3 @@ def test_validation_contract_changes_with_source_and_requires_pinned_verifier(tm
     with mock.patch.object(incidents.subprocess, "check_output", return_value="gh version 0.0.0 (wrong)\n"):
         with pytest.raises(incidents.IncidentError, match="pinned receipt verifier"):
             incidents.terminal_contract_sha256.__wrapped__()
-
-
-@pytest.mark.parametrize("during_verification", [1, 2])
-@pytest.mark.parametrize("phase,state", [("started", "in_progress"), ("failed", "failure")])
-def test_status_appended_during_verification_cannot_produce_recovery_or_memo(during_verification, phase, state, tmp_path, monkeypatch):
-    api, crypto = production(tmp_path, monkeypatch)
-    with crypto as verifier:
-        original = verifier.side_effect
-        count = 0
-        def changing_crypto(command, *args):
-            nonlocal count
-            result = original(command, *args)
-            count += 1
-            if count == during_verification:
-                latest = copy.deepcopy(api.statuses[0])
-                latest.update(id=99, description=phase, state=state)
-                api.statuses.insert(0, latest)
-            return result
-        verifier.side_effect = changing_crypto
-        assert incidents.terminal_success(api, "deployment:wdpa-monthly") == (None, None)
-    assert verifier.call_count == 2

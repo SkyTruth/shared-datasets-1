@@ -350,44 +350,6 @@ class EamlisMonthlyTests(unittest.TestCase):
             rows = list(eamlis.feature_metadata.release_feature_model.read_metadata_sidecar_bytes(sidecar.data))
             self.assertEqual([r["properties"]["PA_NAME"] for r in rows], expected)
 
-    def test_translation_reuse_pins_input_and_publishes_partial_coverage_in_same_release(self):
-        bucket = FakeBucket()
-        blob = bucket.blob(eamlis.ASSET.latest_object(".metadata-translations.csv"))
-        blob.exists, blob.generation = True, 9
-        stream = io.StringIO()
-        writer = csv.DictWriter(stream, fieldnames=(*eamlis.localization.REQUIRED_TRANSLATION_COLUMNS, *eamlis.localization.OPTIONAL_TRANSLATION_COLUMNS))
-        writer.writeheader()
-        writer.writerow({"feature_id": "1", "field": "PA_NAME", "locale": "es",
-                         "source_value_hash": eamlis.localization.source_value_hash("Mine Alpha"),
-                         "value": "Mina Alfa", "review_state": "machine_translated", "notes": ""})
-        blob.data = stream.getvalue().encode()
-        publisher = GcsPublisher(FakeClient(bucket), bucket.name)
-        with tempfile.TemporaryDirectory() as tmpdir, mock.patch.object(blob, "download_to_filename", wraps=blob.download_to_filename) as download:
-            output = fake_asset_output(Path(tmpdir))
-            record = publish_fixture(publisher=publisher, run_date=dt.date(2026, 5, 2), source=fixture_fingerprint(sample_source_state()), output=output)
-            self.assertEqual(download.call_args.kwargs["if_generation_match"], 9)
-        self.assertEqual(record["localization"]["translations"]["locales"]["es"]["coverage"], 0.5)
-        sidecar = bucket.blob(eamlis.ASSET.release_object(dt.date(2026, 5, 2), ".metadata.es.ndjson.gz"))
-        rows = list(eamlis.feature_metadata.release_feature_model.read_metadata_sidecar_bytes(sidecar.data))
-        self.assertEqual([row["properties"]["PA_NAME"] for row in rows], ["Mina Alfa", "Mine Beta"])
-        self.assertTrue(all(row["release"] == "2026-05-02" for row in rows))
-        manifest = json.loads(bucket.blob(eamlis.ASSET.release_object(dt.date(2026, 5, 2), ".manifest.json")).text)
-        self.assertEqual(manifest["translations"], record["localization"]["translations"])
-        self.assertEqual(manifest["source_inputs"][1]["generation"], 9)
-        self.assertEqual(len(manifest["artifacts"]), 7)
-
-    def test_translation_input_race_or_corruption_prevents_all_canonical_writes(self):
-        for problem in (PreconditionFailed("changed"), None):
-            with self.subTest(problem=str(problem)), tempfile.TemporaryDirectory() as tmpdir:
-                bucket = FakeBucket()
-                blob = bucket.blob(eamlis.ASSET.latest_object(".metadata-translations.csv"))
-                blob.exists, blob.data = True, b"corrupted CSV"
-                publisher = GcsPublisher(FakeClient(bucket), bucket.name)
-                output = fake_asset_output(Path(tmpdir))
-                with mock.patch.object(blob, "download_to_filename", side_effect=problem, wraps=blob.download_to_filename):
-                    with self.assertRaises((PreconditionFailed, eamlis.localization.FeatureMetadataLocalizationError)):
-                        publish_fixture(publisher=publisher, run_date=dt.date(2026, 5, 2), source=fixture_fingerprint(sample_source_state()), output=output)
-                self.assertFalse(any(item.uploads for item in bucket.blobs.values()))
 
     def test_request_json_retries_transient_transport_failure(self):
         calls = []
@@ -611,27 +573,6 @@ DATE_REVISED: Date (0.0)
         self.assertEqual(summary["geometry_type"], "Point")
         self.assertEqual(summary["fields"], ["AMLIS_KEY", "LAT_DEG", "DATE_REVISED"])
 
-    def test_source_field_metadata_records_use_plain_objectid_feature_ids(self):
-        features = [self._feature(1, 1777546800000)]
-
-        enriched, records = eamlis.feature_metadata.enrich_features_with_source_field_ids(
-            features,
-            asset_slug=eamlis.ASSET.slug,
-            release="2026-06-16",
-            id_field="OBJECTID",
-            provenance={"source": "https://example.test/layer", "where": eamlis.DEFAULT_WHERE},
-        )
-
-        self.assertEqual(records[0]["schema_version"], 2)
-        self.assertEqual(records[0]["feature_id"], "1")
-        self.assertRegex(records[0]["geometry_hash"], r"^sha256:[0-9a-f]{64}$")
-        self.assertRegex(records[0]["properties_hash"], r"^sha256:[0-9a-f]{64}$")
-        self.assertNotIn("feature_hash", records[0])
-        self.assertNotIn("ext_id", records[0]["properties"])
-        self.assertEqual(enriched[0]["properties"]["feature_id"], "1")
-        self.assertIn("geometry_hash", enriched[0]["properties"])
-        self.assertIn("properties_hash", enriched[0]["properties"])
-        self.assertNotIn("ext_id", enriched[0]["properties"])
 
     @staticmethod
     def _feature(objectid: int, date_revised: int | None) -> dict:

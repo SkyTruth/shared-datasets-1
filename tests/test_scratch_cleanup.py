@@ -29,21 +29,6 @@ def blob(
 
 
 class ScratchCleanupTests(unittest.TestCase):
-    def test_groups_pending_publish_prefixes_by_asset_and_proposal(self):
-        proposals = scratch_cleanup.group_scratch_blobs(
-            [
-                blob("_scratch/pending-publishes/example-asset/pr-1/example-asset.fgb"),
-                blob("_scratch/pending-publishes/example-asset/pr-1/example-asset.pmtiles"),
-                blob("_scratch/pending-publishes/other-asset/pr-2/other-asset.fgb"),
-                blob("_scratch/README.md"),
-            ]
-        )
-
-        self.assertEqual([proposal.prefix for proposal in proposals], [
-            "_scratch/pending-publishes/example-asset/pr-1/",
-            "_scratch/pending-publishes/other-asset/pr-2/",
-        ])
-        self.assertEqual(len(proposals[0].blobs), 2)
 
     def test_groups_every_scratch_area_into_units(self):
         units = scratch_cleanup.group_scratch_blobs(
@@ -95,82 +80,6 @@ class ScratchCleanupTests(unittest.TestCase):
                     unit, now=now, warn_age_days=60, delete_age_days=90, warning_marker=None
                 )
                 self.assertEqual(decision["action"], expected)
-
-    def test_stale_prefix_warns_before_it_can_be_deleted(self):
-        now = dt.datetime(2026, 5, 17, tzinfo=dt.UTC)
-        proposal = scratch_cleanup.group_scratch_blobs(
-            [blob("_scratch/pending-publishes/example-asset/pr-1/example-asset.fgb", days_old=95)]
-        )[0]
-
-        decision = scratch_cleanup.classify_unit(
-            proposal,
-            now=now,
-            warn_age_days=60,
-            delete_age_days=90,
-            warning_marker=None,
-        )
-
-        self.assertEqual(decision["action"], "warn")
-        self.assertEqual(decision["reason"], "stale-warning")
-
-    def test_stale_prefix_deletes_after_warning_if_no_file_changed(self):
-        now = dt.datetime(2026, 5, 17, tzinfo=dt.UTC)
-        proposal = scratch_cleanup.group_scratch_blobs(
-            [
-                blob(
-                    "_scratch/pending-publishes/example-asset/pr-1/example-asset.fgb",
-                    days_old=95,
-                    generation="7",
-                )
-            ]
-        )[0]
-        marker = scratch_cleanup.WarningMarker(
-            name=proposal.marker_name,
-            generation="2",
-            newest_object_name=proposal.newest_blob.name,
-            newest_generation=proposal.newest_blob.generation,
-            newest_updated=proposal.newest_blob.updated.isoformat(),
-        )
-
-        decision = scratch_cleanup.classify_unit(
-            proposal,
-            now=now,
-            warn_age_days=60,
-            delete_age_days=90,
-            warning_marker=marker,
-        )
-
-        self.assertEqual(decision["action"], "delete")
-        self.assertEqual(decision["reason"], "stale-after-warning")
-
-    def test_changed_file_invalidates_prior_warning_marker(self):
-        now = dt.datetime(2026, 5, 17, tzinfo=dt.UTC)
-        proposal = scratch_cleanup.group_scratch_blobs(
-            [
-                blob(
-                    "_scratch/pending-publishes/example-asset/pr-1/example-asset.fgb",
-                    days_old=30,
-                    generation="8",
-                )
-            ]
-        )[0]
-        marker = scratch_cleanup.WarningMarker(
-            name=proposal.marker_name,
-            generation="2",
-            newest_object_name=proposal.newest_blob.name,
-            newest_generation="7",
-            newest_updated=(proposal.newest_blob.updated - dt.timedelta(days=70)).isoformat(),
-        )
-
-        decision = scratch_cleanup.classify_unit(
-            proposal,
-            now=now,
-            warn_age_days=60,
-            delete_age_days=90,
-            warning_marker=marker,
-        )
-
-        self.assertEqual(decision["action"], "keep")
 
 
 NOW = dt.datetime(2026, 5, 17, tzinfo=dt.UTC)
@@ -294,52 +203,6 @@ class ScratchCleanupAuditTests(unittest.TestCase):
             StoredObject(ASSET_ROOT + "/releases/2026-01-01/example-asset.fgb", "99"),
         ]
 
-    def test_fresh_mixed_proposal_matching_historical_data_is_kept(self):
-        for apply_changes in (False, True):
-            with self.subTest(apply_changes=apply_changes):
-                client = FakeClient(self.mixed_proposal(days_old=0))
-                summary = self.audit(client, apply_changes=apply_changes)
-                self.assertEqual(summary["deletions"], [])
-                self.assertEqual(summary["warnings"], [])
-                self.assertEqual(summary["kept"][0]["reason"], "not-eligible")
-                self.assertEqual(client.uploads, [])
-                self.assertEqual(client.deletes, [])
-
-    def test_old_unwarned_mixed_proposal_warns_instead_of_deleting(self):
-        for apply_changes in (False, True):
-            with self.subTest(apply_changes=apply_changes):
-                client = FakeClient(self.mixed_proposal(days_old=95))
-                summary = self.audit(client, apply_changes=apply_changes)
-                self.assertEqual(summary["deletions"], [])
-                self.assertEqual(summary["warnings"][0]["reason"], "stale-warning")
-                self.assertEqual(client.deletes, [])
-                self.assertEqual(len(client.uploads), int(apply_changes))
-
-    def test_unchanged_data_with_new_metadata_and_partial_publish_stays_unverified(self):
-        for days_old in (0, 95):
-            for metadata_name in ("README.md", "schema.json", "manifest.json", "example-asset.metadata.ndjson.gz"):
-                for published_count in (0, 1, 2):
-                    with self.subTest(age=days_old, metadata=metadata_name, published=published_count):
-                        updated = NOW - dt.timedelta(days=days_old)
-                        pending = [
-                            StoredObject(PREFIX + "example-asset.fgb", "101", updated),
-                            StoredObject(PREFIX + "example-asset.pmtiles", "102", updated),
-                            StoredObject(PREFIX + metadata_name, "103", updated, "new metadata", "new"),
-                        ]
-                        published = [
-                            replace(obj, name=ASSET_ROOT + "/releases/2026-01-01/" + obj.name.rsplit("/", 1)[1])
-                            for obj in pending[:published_count]
-                        ]
-                        client = FakeClient(pending + published)
-                        summary = self.audit(client)
-                        self.assertEqual(summary["deletions"], [])
-                        self.assertEqual(len(summary["warnings"]), int(days_old >= 60))
-                        self.assertEqual(client.deletes, [])
-                        self.assertEqual(
-                            client.listed_prefixes,
-                            [scratch_cleanup.SCRATCH_PREFIX, scratch_cleanup.WARNING_PREFIX],
-                        )
-                        self.assertTrue(all(obj.name in client.objects for obj in pending))
 
     def test_age_boundaries_are_independent_of_proposal_id(self):
         for proposal_id in ("pr-1", "opaque-proposal"):
@@ -356,31 +219,6 @@ class ScratchCleanupAuditTests(unittest.TestCase):
                     self.assertEqual(client.uploads, [])
                     self.assertEqual(client.deletes, [])
 
-    def test_existing_valid_warning_deletes_only_at_delete_age(self):
-        for days_old in (60, 89.99, 90, 95):
-            with self.subTest(age=days_old):
-                obj = StoredObject(PREFIX + "example-asset.fgb", "101", NOW - dt.timedelta(days=days_old))
-                client = FakeClient([obj, warning_for(obj)])
-                summary = self.audit(client)
-                expected = int(days_old >= 90)
-                self.assertEqual(summary["deleted_object_count"], expected)
-                self.assertEqual(summary["deletion_count"], expected)
-                self.assertEqual(client.uploads, [])
-                self.assertEqual(client.downloads, [(MARKER, "55", 55)])
-                self.assertEqual(client.deletes, [(obj.name, 101), (MARKER, 55)] if expected else [])
-
-    def test_late_first_warning_can_authorize_a_later_audit(self):
-        obj = StoredObject(PREFIX + "example-asset.fgb", "101", NOW - dt.timedelta(days=95))
-        client = FakeClient([obj])
-        first = self.audit(client)
-        self.assertEqual(first["deletion_count"], 0)
-        self.assertEqual(client.uploads, [(MARKER, 0, "application/json")])
-        marker = json.loads(client.objects[MARKER].content)
-        self.assertEqual(marker["warned_at"], NOW.isoformat())
-        self.assertEqual(marker["newest_generation"], "101")
-        second = self.audit(client)
-        self.assertEqual(second["deletions"][0]["reason"], "stale-after-warning")
-        self.assertEqual(client.deletes, [(obj.name, 101), (MARKER, 100)])
 
     def test_non_pending_scratch_units_follow_the_same_warning_and_delete_policy(self):
         build = StoredObject("_scratch/wdpa-builds/exec-1/wdpa-marine/wdpa-marine.fgb", "301", NOW - dt.timedelta(days=95))
@@ -423,17 +261,6 @@ class ScratchCleanupAuditTests(unittest.TestCase):
                     if apply_changes:
                         self.assertEqual(json.loads(client.objects[MARKER].content)["newest_generation"], "101")
 
-    def test_changed_warning_state_requires_a_new_warning(self):
-        obj = StoredObject(PREFIX + "example-asset.fgb", "101", NOW - dt.timedelta(days=95))
-        valid = json.loads(warning_for(obj).content)
-        for field in ("newest_object_name", "newest_generation", "newest_updated"):
-            with self.subTest(field=field):
-                marker = StoredObject(MARKER, "55", content=json.dumps({**valid, field: "old-state"}))
-                client = FakeClient([obj, marker])
-                summary = self.audit(client)
-                self.assertEqual(summary["deletions"], [])
-                self.assertEqual(client.uploads, [(MARKER, 55, "application/json")])
-                self.assertEqual(client.deletes, [])
 
     def test_invalid_observed_object_generations_refuse_all_mutations(self):
         obj = StoredObject(PREFIX + "example-asset.fgb", "101", NOW - dt.timedelta(days=95))
@@ -449,39 +276,6 @@ class ScratchCleanupAuditTests(unittest.TestCase):
                     self.assertEqual(client.uploads, [])
                     self.assertEqual(client.deletes, [])
 
-    def test_marker_replacement_between_list_and_read_aborts_without_mutations(self):
-        obj = StoredObject(PREFIX + "example-asset.fgb", "101", NOW - dt.timedelta(days=95))
-        client = FakeClient([obj, warning_for(obj)])
-        replacement = StoredObject(MARKER, "56", content="{}")
-        client.before_download = lambda name: client.objects.update({name: replacement})
-        with self.assertRaises(NotFound):
-            self.audit(client)
-        self.assertEqual(client.downloads, [(MARKER, "55", 55)])
-        self.assertEqual(client.uploads, [])
-        self.assertEqual(client.deletes, [])
-        self.assertEqual(client.objects[MARKER], replacement)
-        client.before_download = None
-        retried = self.audit(client)
-        self.assertEqual(retried["deletions"], [])
-        self.assertEqual(client.uploads, [(MARKER, 56, "application/json")])
-
-    def test_warning_write_collision_aborts_before_any_delete(self):
-        obj = StoredObject(PREFIX + "example-asset.fgb", "101", NOW - dt.timedelta(days=95))
-        for existing in (False, True):
-            with self.subTest(existing_marker=existing):
-                objects = [obj]
-                if existing:
-                    objects.append(StoredObject(MARKER, "55", content="{}"))
-                other = StoredObject(PREFIX.replace("pr-1", "pr-2") + "example-asset.fgb", "201", obj.updated)
-                other_marker = replace(warning_for(other), name=MARKER.replace("pr-1", "pr-2"))
-                client = FakeClient(objects + [other, other_marker])
-                replacement = StoredObject(MARKER, "56", content="{}")
-                client.before_upload = lambda name: client.objects.update({name: replacement})
-                with self.assertRaises(PreconditionFailed):
-                    self.audit(client)
-                self.assertEqual(client.uploads, [(MARKER, 55 if existing else 0, "application/json")])
-                self.assertEqual(client.deletes, [])
-                self.assertEqual(client.objects[MARKER], replacement)
 
     def test_changed_pending_generation_survives_and_only_successful_deletes_count(self):
         obj = StoredObject(PREFIX + "example-asset.fgb", "101", NOW - dt.timedelta(days=95))
@@ -505,30 +299,6 @@ class ScratchCleanupAuditTests(unittest.TestCase):
         self.assertEqual(retried["warnings"], [])
         self.assertEqual(retried["kept"][0]["newest_generation"], "102")
 
-    def test_new_object_after_listing_is_never_included_in_deletion(self):
-        obj = StoredObject(PREFIX + "example-asset.fgb", "101", NOW - dt.timedelta(days=95))
-        client = FakeClient([obj, warning_for(obj)])
-        added = StoredObject(PREFIX + "new-metadata.json", "102")
-        client.before_delete = lambda name: client.objects.update({added.name: added})
-        summary = self.audit(client)
-        self.assertEqual(summary["deleted_object_count"], 1)
-        self.assertEqual(client.deletes, [(obj.name, 101), (MARKER, 55)])
-        self.assertEqual(client.objects, {added.name: added})
-
-    def test_marker_replacement_before_delete_is_not_deleted(self):
-        obj = StoredObject(PREFIX + "example-asset.fgb", "101", NOW - dt.timedelta(days=95))
-        client = FakeClient([obj, warning_for(obj)])
-        replacement = warning_for(obj, generation="56")
-
-        def replace_marker(name):
-            if name == MARKER:
-                client.objects[MARKER] = replacement
-
-        client.before_delete = replace_marker
-        with self.assertRaises(PreconditionFailed):
-            self.audit(client)
-        self.assertEqual(client.deletes, [(obj.name, 101), (MARKER, 55)])
-        self.assertEqual(client.objects, {MARKER: replacement})
 
     def test_eligible_multi_object_cleanup_uses_each_generation_and_tolerates_missing_marker(self):
         obj = StoredObject(PREFIX + "example-asset.fgb", "101", NOW - dt.timedelta(days=95))

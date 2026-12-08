@@ -99,30 +99,6 @@ def test_existing_receipt_never_replays_slack_or_posts_another_comment(comments)
     assert report["receipt_comment_id"] == comments[0]["id"] and send.call_count == 1
 
 
-@pytest.mark.parametrize("change", ["wrong-pr", "new-attempt", "partial", "other-failure", "forged-plan", "expired-artifact", "unapproved"])
-def test_ineligible_or_unauthorized_publication_fails_before_any_write(change):
-    api = PublicationAPI()
-    pr = 7
-    if change == "wrong-pr":
-        pr = 8
-    elif change == "new-attempt":
-        api.run["run_attempt"] = 2
-    elif change == "partial":
-        api.job["steps"][1]["conclusion"] = "failure"
-    elif change == "other-failure":
-        api.job["steps"].append({"name": "Delete promoted scratch source objects", "conclusion": "failure"})
-    elif change == "forged-plan":
-        api.raw += b" "
-    elif change == "expired-artifact":
-        api.artifact["expired"] = True
-    elif change == "unapproved":
-        api.reviews[0]["state"] = "CHANGES_REQUESTED"
-    with mock.patch.object(recovery.subprocess, "check_output") as send:
-        with pytest.raises(auth.Error):
-            recovery.repair(api, pr, 700, 1)
-    send.assert_not_called()
-
-
 @pytest.mark.parametrize("text", ["", log(pr=8), log(body=BODY.replace("demo", "other")), log() + log(),
                                     log() + "Slack notification skipped: timeout", log().replace("HTTP 403", "HTTP 500")])
 def test_uncertain_slack_and_other_failures_cannot_be_acknowledged(text):

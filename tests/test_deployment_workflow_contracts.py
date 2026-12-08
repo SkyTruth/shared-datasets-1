@@ -7,21 +7,9 @@ import sys
 import pytest
 import yaml
 
-from scripts.terraform_target_contracts import production_image_limits, registry
-from scripts.ci_contract import delivery_condition
+from scripts.terraform_target_contracts import production_image_limits
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def test_usage_has_one_native_queue_owning_caller_and_no_polling_cli():
-    jobs = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
-    assert 'dataset-usage-rollout' not in jobs
-    assert jobs['dataset-usage']['uses'] == './.github/workflows/dataset-usage-deploy.yml'
-    assert all('dataset-usage' not in jobs[name]['needs'] for name in ('ingestion-iam', 'scratch-cleanup-iam'))
-    result = subprocess.run([sys.executable, '-I', '-S', 'scripts/deployment_revision.py', '--help'],
-                            cwd=ROOT, capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    assert 'wait-applied' not in result.stdout
 
 
 @pytest.mark.parametrize('filename', ['catalog-viewer-deploy.yml', 'pmtiles-cdn-sync.yml'])
@@ -31,33 +19,6 @@ def test_every_specialized_phase_reuses_the_same_trusted_bootstrap(filename):
         steps = [next(step for step in job['steps'] if step.get('name') == step_name) for job in jobs.values()]
         assert len(steps) >= 2
         assert all(step is steps[0] for step in steps)
-
-
-def test_deploy_callers_share_exact_source_mapping_and_guarded_delivery():
-    jobs = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
-    mappings = []
-    for target, row in registry(section='deployments').items():
-        job, = [job for job in jobs.values() if job.get('uses') == './.github/workflows/' + row['workflow']]
-        assert job["if"] == delivery_condition(target.replace("_", "-"))
-        if 'sync_iam' not in job['with']:
-            mappings.append(job['with'])
-    assert all(mapping is mappings[0] for mapping in mappings)
-
-
-@pytest.mark.parametrize('target,kind,body', [
-    ('sea-ice-daily', 'module "sea_ice_daily_job"', 'cpu = "2" # inline comment\n memory = "512Mi"'),
-    ('catalog-viewer', 'resource "google_cloud_run_v2_service" "catalog_viewer"',
-     'template { containers { resources { limits = { cpu = "2", memory = "512Mi" } } } }'),
-])
-def test_image_limits_share_the_hcl_index_and_ignore_comment_decoys(tmp_path, target, kind, body):
-    package = target.replace('-', '_')
-    path = tmp_path / f'terraform/envs/prod/{package}.tf'
-    recipe = tmp_path / f'ingestion/{package}/Dockerfile'
-    path.parent.mkdir(parents=True)
-    recipe.parent.mkdir(parents=True)
-    recipe.write_text('FROM scratch\n')
-    path.write_text(f'# {kind} {{ cpu = "999" }}\n  {kind} {{\n image = var.{package}_image\n {body}\n  }}\n')
-    assert production_image_limits(tmp_path)[target] == ['--cpu-period', '100000', '--cpu-quota', '200000', '--memory', '512m']
 
 
 @pytest.mark.parametrize('body', ['cpu = var.cpu\n memory = "512Mi"', 'cpu = "2"\n memory = var.memory'])

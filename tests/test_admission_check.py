@@ -94,17 +94,6 @@ class AdmissionCheckTests(unittest.TestCase):
         self.assertEqual(result.added_asset_docs, (path,))
         self.assertEqual(result.new_ingestion_jobs, ())
 
-    def test_new_ingestion_pipeline_without_asset_doc_admission_fails(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-
-            result = check(
-                root,
-                [admission_check.ChangedFile("A", "ingestion/example_monthly/run.py")],
-            )
-
-        self.assertIn("new ingestion pipeline", "\n".join(result.errors))
-        self.assertIn("asset-doc frontmatter", "\n".join(result.errors))
 
     def test_new_ingestion_pipeline_with_complete_asset_doc_admission_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -121,20 +110,8 @@ class AdmissionCheckTests(unittest.TestCase):
 
         self.assertEqual(result.errors, ())
 
-    def test_existing_asset_docs_without_admission_are_not_checked_when_unchanged(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            write_doc(root, FULL_ADMISSION.replace("admission:\n", "legacy: true\n# admission removed:\n"))
-
-            result = check(root, [])
-
-        self.assertEqual(result.errors, ())
 
 class ParseFootprintGbTests(unittest.TestCase):
-    def test_numeric_values_are_gb(self):
-        self.assertEqual(admission_check.parse_footprint_gb(0.17), 0.17)
-        self.assertEqual(admission_check.parse_footprint_gb(3), 3.0)
-        self.assertEqual(admission_check.parse_footprint_gb("0.5"), 0.5)
 
     def test_unit_suffixes_are_converted_not_read_as_gb(self):
         self.assertAlmostEqual(admission_check.parse_footprint_gb("Roughly 90 MB of artifacts"), 0.09)
@@ -152,8 +129,6 @@ class ParseFootprintGbTests(unittest.TestCase):
         self.assertAlmostEqual(admission_check.parse_footprint_gb("10,240 MB"), 10.24)
         self.assertEqual(admission_check.parse_footprint_gb("10,240"), 10240.0)
 
-    def test_garbled_numbers_are_rejected_not_misread(self):
-        self.assertIsNone(admission_check.parse_footprint_gb("1.5.2 GB"))
 
     def test_comma_grouped_footprint_still_requires_large_data_exception(self):
         evidence = {

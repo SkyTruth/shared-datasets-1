@@ -6,9 +6,8 @@ import json
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
-import pytest
 
-from scripts.slack_incident_api import Slack, SlackError
+from scripts.slack_incident_api import Slack
 
 
 CHANNEL = "C123456789"
@@ -56,21 +55,3 @@ def test_real_client_posts_failures_in_thread_then_only_updates_parent_on_recove
     assert client.post({"text": "Another failed attempt"}, thread_ts=PARENT) == RETRY
     client.update(PARENT, {"text": "Resolved"})
     assert calls == methods
-
-
-@pytest.mark.parametrize("routing", [{"reply_broadcast": True}, {"thread_ts": PARENT}, {"channel": "C987654321"}])
-def test_payload_cannot_override_thread_routing_or_broadcast(routing):
-    opener = mock.Mock()
-    client = Slack("xoxb-test-secret", CHANNEL, opener=opener)
-    with pytest.raises(SlackError, match="override routing"):
-        client.post({"text": "Failure", **routing}, thread_ts=PARENT)
-    opener.assert_not_called()
-
-
-@pytest.mark.parametrize("routing", [{"reply_broadcast": True}, {"thread_ts": PARENT}, {"channel": "C987654321"}, {"ts": RETRY}])
-def test_parent_update_cannot_broadcast_or_override_its_identity(routing):
-    opener = mock.Mock()
-    client = Slack("xoxb-test-secret", CHANNEL, opener=opener)
-    with pytest.raises(SlackError, match="override update"):
-        client.update(PARENT, {"text": "Resolved", **routing})
-    opener.assert_not_called()

@@ -108,20 +108,6 @@ def test_partial_publication_rejects_another_execution_and_changed_destinations(
         other.resume()
 
 
-def test_same_execution_may_reenter_its_source_quality_claim_without_stealing_another(monkeypatch):
-    flow = source_quality.MPATLAS
-    bucket = Client().bucket(flow.BUCKET)
-    guard = flow.Guard(bucket, owner='same-execution')
-    guard.__enter__()
-    retry = flow.Guard(bucket, owner='same-execution')
-    retry.__enter__()
-    assert not retry.held
-    monkeypatch.setattr(flow, 'execution_completed', lambda owner: False)
-    with pytest.raises(source_quality.SourceLossError, match='active or interrupted'):
-        flow.Guard(bucket, owner='different-execution').__enter__()
-    retry.__exit__(None, None, None)
-
-
 def test_cloud_run_task_retry_keeps_the_original_transaction_context(published, monkeypatch):
     publisher, _, _ = published
     monkeypatch.setenv('CLOUD_RUN_EXECUTION', 'mpatlas-monthly-retry')

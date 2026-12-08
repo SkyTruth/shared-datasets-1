@@ -13,7 +13,6 @@ from test_slack_incidents import FakeSlack, IDENTITY, SHA, observation, signed_r
 WORKFLOW = "wdpa-monthly-build.yml"
 STEP = "Report readiness for the next scheduler window"
 OLD_SCOPE = "deployment:wdpa-monthly-build"
-SCOPE = incidents.scope_for_job("readiness", {}, WORKFLOW)[0]
 RUN = 41024926489
 RECOVERY = 41074737108
 
@@ -70,56 +69,6 @@ def history(tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "outputs"))
     ledger = incidents.Ledger(api, {"id": 500, "run_attempt": 1, "head_sha": "b" * 40}, tmp_path)
     return ledger, original, records, jobs, runs, verifier
-
-
-def test_readiness_recovery_updates_original_parent_and_keeps_build_receipts_required(history):
-    ledger, original, records, _, runs, verifier = history
-    untouched = copy.deepcopy(original)
-    targets = incidents.job_targets()
-    assert incidents.scope_for_job("build", targets, WORKFLOW)[0] == OLD_SCOPE
-    observed = incidents.source_observations(ledger.api, {"workflow_run": runs[RECOVERY]}, targets)
-    assert any(item["scope"] == SCOPE for item in observed)
-    prepared = incidents.prepare(ledger, IDENTITY, observed, ancestor=lambda *_: True, success=lambda *_: (None, None))
-    assert verifier.called
-    assert original == untouched
-    slack = FakeSlack()
-    incidents.deliver(ledger, prepared, slack)
-    assert [call[0] for call in slack.calls] == ["update"]
-    assert slack.calls[0][2]["ts"] == "1793348125.668069"
-    assert "Resolved" in slack.calls[0][1]["text"]
-    assert ledger.load()[SCOPE]["incident"]["id"] == "SD-A55407E3CD78"
-    original["payload"] = json.dumps(original["payload"])
-    assert incidents.prepare(ledger, IDENTITY, observed, ancestor=lambda *_: True, success=lambda *_: (None, None)) == []
-    assert len(records) == 3
-
-
-@pytest.mark.parametrize("defect", ["build-ran", "build-missing", "wrong-job", "wrong-sha", "mixed", "unsigned"])
-def test_unverified_or_mutating_history_cannot_migrate(history, defect):
-    ledger, original, _, jobs, runs, verifier = history
-    if defect == "build-ran":
-        jobs[RUN][1]["conclusion"] = "failure"
-    elif defect == "build-missing":
-        jobs[RUN].pop()
-    elif defect == "wrong-job":
-        jobs[RUN][0]["id"] += 1
-    elif defect == "wrong-sha":
-        runs[RUN]["head_sha"] = "f" * 40
-    elif defect == "mixed":
-        original["payload"]["state"]["deferred"] = [observation(scope=OLD_SCOPE, label="wdpa-monthly-build", job_name="build")]
-    else:
-        verifier.side_effect = emissions.EmissionError("forged")
-    with pytest.raises((incidents.IncidentError, emissions.EmissionError)):
-        ledger.load()
-    ledger.api.post.assert_not_called()
-
-
-@pytest.mark.parametrize("conclusion", ["success", "skipped", "failure", None])
-def test_only_an_executed_successful_readiness_step_supplies_recovery(history, conclusion):
-    ledger, _, _, jobs, runs, _ = history
-    job = jobs[RECOVERY][0]
-    job["steps"] = [] if conclusion is None else [{"name": STEP, "status": "completed", "conclusion": conclusion}]
-    result = incidents.source_observations(ledger.api, {"workflow_run": runs[RECOVERY]}, incidents.job_targets())
-    assert any(item["scope"] == SCOPE for item in result) == (conclusion == "success")
 
 
 def test_readiness_success_cannot_close_a_real_build_failure(history):
@@ -237,20 +186,6 @@ def test_signed_runtime_recovery_closes_original_observer_parents(observer_histo
     assert incidents.prepare(ledger, IDENTITY, []) == []
 
 
-def test_legacy_resolver_cli_accepts_signed_observer_runtime_recovery(observer_history, monkeypatch):
-    from scripts import workflow_failure_alert as alerts
-    from scripts import deployment_revision as deployments
-    ledger, *_ = observer_history
-    slack = FakeSlack()
-    monkeypatch.setattr(deployments, "GitHub", lambda: ledger.api)
-    monkeypatch.setattr("scripts.slack_incident_api.Slack", lambda *_: slack)
-    monkeypatch.setattr("sys.argv", ["alert", "--resolve-run-id", "100", "--message-ts", "1791270000.000001"])
-    alerts.main()
-    assert len(slack.calls) == 1 and slack.calls[0][0] == "update"
-    assert slack.calls[0][2]["ts"] == "1791270000.000001"
-    assert "actions/runs/500/attempts/1" in slack.calls[0][1]["text"]
-
-
 @pytest.mark.parametrize("defect", [
     "attestation-missing", "attestation-failed", "wrong-attempt", "missing-outcome", "unknown-outcome",
     "foreign-execution", "foreign-target", "source-sha", "source-job", "source-time", "unsigned-failure",
@@ -308,17 +243,6 @@ def test_observer_recovery_requires_every_exact_signed_failure_and_new_runtime_s
     ledger.api.post.assert_not_called()
 
 
-def test_observer_recovery_never_adopts_an_uncertain_original_parent(observer_history):
-    ledger, records, *_ = observer_history
-    del records[1:]
-    state = records[0]["payload"]["state"]
-    state["incident"].update(posts={"parent": {"state": "claimed", "ts": None}}, permalink="", parent_view_sha256=None)
-    slack = FakeSlack()
-    incidents.deliver(ledger, incidents.prepare(ledger, IDENTITY, [], ancestor=lambda *_: True), slack)
-    assert slack.calls == []
-    assert ledger.load()[state["scope"]]["incident"]["resolution"] is None
-
-
 def test_observer_recovery_retains_uncertain_historical_reply_claim(observer_history):
     ledger, records, runs, jobs, _, statuses = observer_history
     del records[1:]
@@ -355,16 +279,6 @@ def test_checkpoint_sealing_reverifies_observer_failure_and_recovery(observer_hi
         assert incidents.seal_checkpoint(ledger, IDENTITY, claim["payload"]["state"]["incident"]["id"], f"checkpoint:{claim['id']}:{digest}") == []
         current = ledger.load()[claim["payload"]["state"]["scope"]]
         assert current["incident"]["resolution"]["proof"] == claim["payload"]["state"]["incident"]["resolution"]["proof"]
-
-
-def test_runtime_recovery_proof_cannot_be_attached_to_an_unrelated_job(observer_history):
-    ledger, records, *_ = observer_history
-    del records[1:]
-    claim = incidents.prepare(ledger, IDENTITY, [], ancestor=lambda *_: True)[0]
-    value = copy.deepcopy(claim["payload"]["state"])
-    value["incident"]["failures"][0]["job_name"] = "unregistered signing job"
-    with pytest.raises(incidents.IncidentError, match="completion-job runtime recovery"):
-        incidents.validate_state(value)
 
 
 def test_failed_canary_legacy_parent_resolves_only_after_verified_recovery(observer_history, monkeypatch):

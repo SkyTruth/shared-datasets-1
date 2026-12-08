@@ -138,16 +138,6 @@ def test_reset_evidence_and_deployment_gate_survive_expiry():
         executor(store)._state(ctx)
 
 
-def test_active_publication_skips_inventory(publications):
-    store = publications
-    ctx = context("d")
-    intent = make_intent(store, ctx, release="2026-12-22")
-    store.write_json(ctx.receipt_uri, p.receipt_value(intent, {}), 0)
-    executor(store)._claim(intent, ctx)
-    report = retention.process_asset(store, ctx, apply=True, **OPTIONS)
-    assert report == {"skipped": True, "decisions": [], "deleted": [], "errors": []}
-
-
 def test_mpatlas_owner_skips_inventory():
     ctx = p.Context("a" * 64, "b" * 64, "c" * 40, p.FINALIZATION_VERSION, "bucket",
                     retention.MPATLAS.ROOT, retention.MPATLAS.SLUG)

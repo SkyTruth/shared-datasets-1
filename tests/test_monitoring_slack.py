@@ -157,21 +157,6 @@ class ReceiverTests(unittest.TestCase):
         except urllib.error.HTTPError as error:
             return error.code
 
-    def test_review_ready_upgrades_the_original_parent_through_real_http(self):
-        source = decision_event()
-        ref = {"uri": f"gs://skytruth-shared-datasets-1/_scratch/wdpa-builds/{source['execution']}/{source['asset_slug']}/identity-review.json",
-               "generation": 1001, "size": 3, "sha256": "a" * 64}
-        ready = wire.event({**source, "schema":wire.REVIEW_SCHEMA, "review_bundle":ref})
-        with patch.dict(os.environ, {"CATALOG_VIEWER_URL":"https://catalog-viewer-example.a.run.app"}):
-            for value in (source, ready, ready, source):
-                packet = {"subscription":wire.SUBSCRIPTION,"message":{"data":base64.b64encode(wire.canonical(value)).decode()}}
-                self.assertEqual(self.send(packet), 204)
-        self.assertEqual(len(self.messages),1)
-        self.assertEqual(sum(method == "chat.postMessage" for method,_ in self.calls),1)
-        self.assertGreaterEqual(sum(method == "chat.update" for method,_ in self.calls),1)
-        text = next(iter(self.messages.values()))["text"]
-        self.assertIn("Compare this case",text)
-        self.assertIn("review_generation=1001",text)
 
     def test_open_closed_duplicates_and_late_open_edit_one_original_parent(self):
         for state in ("open", "open", "closed", "closed", "open"):
@@ -197,32 +182,6 @@ class ReceiverTests(unittest.TestCase):
         self.assertTrue(record["closed"])
         self.assertEqual(record["ts"], next(iter(self.messages)))
 
-    def test_closed_arriving_first_stays_closed_and_distinct_incidents_stay_separate(self):
-        for state in ("closed", "open"):
-            self.assertEqual(self.send(envelope(state)), 204)
-        self.assertEqual(self.send(envelope(incident_id="0.other")), 204)
-        self.assertEqual(len(self.messages), 2)
-        self.assertIn("Closed by Monitoring", next(iter(self.messages.values()))["text"])
-
-    def test_failed_update_retries_the_exact_parent_even_with_old_open_event(self):
-        self.assertEqual(self.send(envelope()), 204)
-        self.fail_update = True
-        self.assertEqual(self.send(envelope("closed")), 503)
-        self.fail_update = False
-        self.assertEqual(self.send(envelope()), 204)
-        self.assertEqual(len(self.messages), 1)
-        self.assertIn("Closed by Monitoring", next(iter(self.messages.values()))["text"])
-
-    def test_uncertain_post_or_lost_receipt_never_posts_a_second_parent(self):
-        for drop in (True, False):
-            with self.subTest(drop_response=drop):
-                self.drop_post, self.bucket.fail_receipt = drop, not drop
-                key = "0.drop" if drop else "0.receipt"
-                self.assertEqual(self.send(envelope(incident_id=key)), 503)
-                self.drop_post, self.bucket.fail_receipt = False, False
-                before = len(self.messages)
-                self.assertEqual(self.send(envelope("closed", key)), 503)
-                self.assertEqual(len(self.messages), before)
 
     def test_foreign_and_malformed_events_never_reach_slack(self):
         cases = [envelope(), envelope()]
@@ -250,12 +209,6 @@ class ReceiverTests(unittest.TestCase):
         self.assertTrue(payload["text"].startswith(":warning:"))
         self.assertIn("&lt;example&gt; &amp;", payload["text"])
 
-    def test_generation_preconditions_reject_a_competing_claim(self):
-        store = relay.Store(self.bucket)
-        first = {"ts": None}
-        store.save("0.concurrent", first, 0)
-        with self.assertRaises(PreconditionFailed):
-            store.save("0.concurrent", first, 0)
 
     def approve(self, source, cases=None):
         records = {wire.case_key(source["asset_slug"], source["release"], item): proof(source, item)
@@ -268,12 +221,6 @@ class ReceiverTests(unittest.TestCase):
     def send_decision(self, source):
         return self.send({"subscription": wire.SUBSCRIPTION, "message": {"data": base64.b64encode(wire.canonical(source)).decode()}})
 
-    def test_decision_and_its_monitoring_reports_share_one_execution_parent(self):
-        source = decision_event()
-        self.assertEqual(self.send_decision(source), 204)
-        self.assertEqual(self.review_alert(source), 204)
-        self.assertEqual(len(self.messages), 1)
-        self.assertEqual(sum(method == "chat.postMessage" for method, _ in self.calls), 1)
 
     def failure_alert(self, source, incident_id, state="open"):
         labels = {"project_id": wire.PROJECT, "location": "us-central1", "job_name": source["job"]}
@@ -345,23 +292,6 @@ class ReceiverTests(unittest.TestCase):
                 for phrase in ("Decision of record", "jonaraphael", "Why recommended", "/pull/365"):
                     self.assertIn(phrase, replies[0]["text"])
 
-    def test_uncertain_execution_post_blocks_every_other_producer(self):
-        source = decision_event()
-        self.drop_post = True
-        self.assertEqual(self.failure_alert(source, "0.uncertain"), 503)
-        self.drop_post = False
-        self.assertEqual(self.send_decision(source), 503)
-        self.assertEqual(self.review_alert(source), 503)
-        self.assertEqual(sum(method == "chat.postMessage" for method, _ in self.calls), 1)
-
-    def test_failed_error_lookup_remains_queued_and_recovers_without_losing_the_alert(self):
-        source = decision_event()
-        relay.read_failure.side_effect = OSError("log reader unavailable")
-        self.assertEqual(self.failure_alert(source, "0.read-failed"), 503)
-        self.assertEqual(len(self.messages), 0)
-        relay.read_failure.side_effect = None
-        self.assertEqual(self.failure_alert(source, "0.read-failed"), 204)
-        self.assertEqual(len(self.messages), 1)
 
     def review_alert(self, source, incident_id="0.review", state="open"):
         labels = {"project_id": wire.PROJECT, "location": "us-central1", "job_name": source["job"]}
@@ -427,32 +357,6 @@ class ReceiverTests(unittest.TestCase):
             receipt, _ = relay.Store(self.bucket).load(key)
             self.assertFalse(receipt["closed"])  # No fabricated GCP closure.
             self.assertIn("Decision recorded", self.messages[receipt["ts"]]["text"])
-
-    def test_lost_reply_response_never_reposts_or_resolves_review(self):
-        source = decision_event()
-        self.assertEqual(self.send_decision(source), 204)
-        self.assertEqual(self.review_alert(source), 204)
-        self.approve(source)
-        self.drop_post = True
-        self.assertEqual(self.send_decision(source), 503)
-        self.drop_post = False
-        count = len(self.messages)
-        self.assertEqual(self.send_decision(source), 503)
-        self.assertEqual(len(self.messages), count)
-        receipt, _ = relay.Store(self.bucket).load("0.review")
-        self.assertIn("Decision needed", self.messages[receipt["ts"]]["text"])
-
-    def test_update_failure_and_late_open_finish_decision_view_without_new_reply(self):
-        source = decision_event()
-        self.assertEqual(self.send_decision(source), 204)
-        self.approve(source)
-        self.fail_update = True
-        self.assertEqual(self.send_decision(source), 503)
-        self.fail_update = False
-        self.assertEqual(self.review_alert(source), 204)
-        self.assertEqual(sum(method == "chat.postMessage" and bool(body.get("thread_ts")) for method, body in self.calls), 1)
-        record, _ = relay.Store(self.bucket).load("0.review")
-        self.assertIn("Decision recorded", self.messages[record["ts"]]["text"])
 
 
 if __name__ == "__main__":

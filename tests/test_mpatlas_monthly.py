@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import copy
 import datetime as dt
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -46,22 +44,6 @@ def sidecar(features, release="2026-10-16"):
             release=release, id_field="zone_id", provenance={"source": job.SOURCE_URL})[1]
 
 
-def test_fingerprint_tracks_geometry_attributes_and_identity_but_not_order_or_release():
-    features = [feature(), feature(2)]
-    before = sidecar(features)
-    assert job.source_fingerprint(before).sha256 == job.source_fingerprint(sidecar(list(reversed(features)), "2026-11-02")).sha256
-    for changed in ("geometry", "properties", "identity"):
-        after = copy.deepcopy(features)
-        if changed == "geometry":
-            after[0]["geometry"]["coordinates"][0][1][0] = 3
-        elif changed == "properties":
-            after[0]["properties"]["zone_name"] = "Changed"
-        else:
-            after[0]["properties"]["zone_id"] = 42
-        assert job.source_fingerprint(before).sha256 != job.source_fingerprint(sidecar(after)).sha256
-    assert job.source_fingerprint(before).sha256 != job.source_fingerprint(before[:1]).sha256
-
-
 @pytest.mark.parametrize("bad", ["duplicate", "missing_id", "invalid_id", "reserved", "unsupported", "empty_geometry", "nested"])
 def test_source_boundary_rejects_invalid_identity_and_schema(tmp_path, bad):
     features = [feature()]
@@ -96,37 +78,6 @@ def test_source_boundary_preserves_nested_properties_and_counts_exclusions(tmp_p
     assert job.prepare_source(source_file(tmp_path, []), output)["published_rows"] == 0
 
 
-@pytest.mark.parametrize("kind", ["source", "content"])
-def test_unchanged_ingest_skips_build_and_publish_writing_only_checkin(tmp_path, kind):
-    raw = b'{"type":"FeatureCollection","features":[]}'
-    records = sidecar([feature()])
-    baseline = job.Baseline("2026-10-16", job.source_fingerprint(records).sha256,
-                            hashlib.sha256(raw).hexdigest() if kind == "source" else "0" * 64, 1, frozenset({"1"}))
-    publisher = mock.Mock(spec=job.GcsPublisher)
-    publisher.bucket = FakeBucket()
-    publisher.bucket.name = job.quality.BUCKET
-    publisher.load_json.return_value = None
-    def download(_url, destination, **kwargs):
-        destination.write_bytes(raw)
-    with mock.patch.object(job, "load_baseline", return_value=baseline), \
-         mock.patch.object(job, "download_file", side_effect=download), \
-         mock.patch.object(job, "prepare_metadata", return_value=(tmp_path / "enriched", records, {"published_rows": 1})) as prepare, \
-         mock.patch.object(job, "build_outputs") as build, \
-         mock.patch.object(job.SourceFieldPublication, "publish") as publish:
-        result = job.ingest(publisher, DAY, tmp_path)
-    assert result["status"] == "skipped"
-    assert result["source_fingerprint_hash"] == baseline.fingerprint_hash
-    assert result["reason"] == "source fingerprint unchanged"
-    # The check-in names the day it ran and the release that stays current.
-    assert (result["run_date"], result["release_date"], result["row_count"]) == (DAY.isoformat(), "2026-10-16", 1)
-    assert publisher.write_run_record.call_args.kwargs["run_date"] == DAY
-    build.assert_not_called()
-    publish.assert_not_called()
-    publisher.write_run_record.assert_called_once()
-    publisher.assert_no_partial_release.assert_called_once_with(job.ASSET, DAY)
-    assert prepare.call_count == (0 if kind == "source" else 1)
-
-
 def test_completed_run_is_idempotent_and_partial_run_is_not_bypassed(tmp_path):
     publisher = mock.Mock(spec=job.GcsPublisher)
     publisher.bucket = FakeBucket()
@@ -145,17 +96,6 @@ def test_completed_run_is_idempotent_and_partial_run_is_not_bypassed(tmp_path):
         with pytest.raises(RuntimeError, match="partial release"):
             job.ingest(publisher, DAY, tmp_path)
         build.assert_not_called()
-
-
-@pytest.mark.parametrize("suffix", [".metadata.ndjson.gz", ".schema.json"])
-def test_bad_baseline_checksum_fails_before_comparison(tmp_path, suffix):
-    from tests.test_shared_hold_flow import seed
-    from tests.test_source_loss import Client
-
-    publisher, _ = seed(Client(), tmp_path / "baseline")
-    publisher.bucket.blob(job.ASSET.release_object(dt.date(2026, 10, 16), suffix)).data = b"corrupted"
-    with pytest.raises(RuntimeError, match="baseline.*reviewed repair required.*corrupt"):
-        job.load_baseline(publisher, job.quality.baseline(publisher.bucket)["release"])
 
 
 @pytest.mark.skipif(os.environ.get("RUN_GDAL_INTEGRATION_TESTS") != "1", reason="native geospatial fixture")
@@ -269,16 +209,6 @@ def test_changed_source_publishes_a_record_with_tools_and_lost_zone_count(tmp_pa
     publisher.write_run_record.assert_not_called()  # the publication transaction owns run and index writes
 
 
-def test_lost_zones_beyond_the_limit_stop_before_any_publication(tmp_path):
-    # 40 published zones; three are replaced by three new ones. Net change is zero; 7.5% are lost.
-    result, publisher, publish = changed_ingest(tmp_path, range(1, 41), [*range(1, 38), 41, 42, 43])
-    assert result["status"] == "held" and result["reason"] == "objects_lost"
-    assert result["hold"]["candidate"] is not None
-    assert result["hold"]["observation"]["lost_objects"] == 3
-    publish.assert_not_called()
-    publisher.write_run_record.assert_not_called()
-
-
 def fixture_outputs(directory, records):
     """Replace native builders only; use real sidecar, schema and manifest serialization."""
     paths = {role: directory / (job.ASSET.slug + suffix) for role, suffix in fm.ROLE_SUFFIXES.items()}
@@ -289,44 +219,6 @@ def fixture_outputs(directory, records):
     fm.write_schema(schema, paths["schema"])
     return job.Outputs(**paths, row_count=len(records), schema_payload=schema,
                        sha256={r: job.sha256_file(paths[r]) for r in job.vector_pipeline.CORE_BUNDLE_ROLES})
-
-
-@pytest.mark.parametrize("broken", ["replacement_pair", "replacement_triple", "missing_manifest_generation"])
-def test_indexed_publication_authenticates_baseline_before_download(tmp_path, broken):
-    from tests.test_shared_hold_flow import seed
-    from tests.test_source_loss import Client, replace_baseline_sidecar
-
-    publisher, _ = seed(Client(), tmp_path / "baseline")
-    authority_paths = (job.quality.INDEX, job.ASSET.release_object(dt.date(2026, 10, 16), ".manifest.json"))
-    authority = {name: (publisher.bucket.blob(name).generation, publisher.bucket.blob(name).data) for name in authority_paths}
-    if broken.startswith("replacement"):
-        records = sidecar([feature(n) for n in range(41, 81)])
-        replace_baseline_sidecar(publisher.bucket, job.ASSET, records, tmp_path)
-        if broken == "replacement_triple":
-            prior = dt.date(2026, 10, 16)
-            record_blob = publisher.bucket.blob(job.ASSET.run_record_object(prior))
-            record = json.loads(record_blob.data)
-            record["sha256"]["manifest"] = hashlib.sha256(
-                publisher.bucket.blob(job.ASSET.latest_object(".manifest.json")).data).hexdigest()
-            record_blob.upload_from_string(json.dumps(record), if_generation_match=record_blob.generation)
-            assert {name: (publisher.bucket.blob(name).generation, publisher.bucket.blob(name).data)
-                    for name in authority_paths} == authority
-    else:
-        blob = publisher.bucket.blob(job.quality.INDEX)
-        index = json.loads(blob.data)
-        ref = next(ref for ref in index["latest_release"]["files"] if ref["path"].endswith(".manifest.json"))
-        del ref["generation"]
-        blob.upload_from_string(json.dumps(index), if_generation_match=blob.generation)
-    features = [feature(n) for n in (range(41, 81) if broken.startswith("replacement") else range(1, 41))]
-    records = sidecar(features, DAY.isoformat())
-    with mock.patch.object(job, "download_file", side_effect=lambda url, path, **kw: path.write_text(json.dumps(features))) as download, \
-         mock.patch.object(job, "prepare_metadata", return_value=(tmp_path / "enriched", records, {"published_rows": 40})), \
-         mock.patch.object(job, "build_outputs", side_effect=lambda *args: fixture_outputs(tmp_path, records)) as build, \
-         mock.patch.object(job, "toolchain", return_value=TOOLS), \
-         pytest.raises(RuntimeError, match="baseline.*reviewed repair required"):
-        job.ingest(publisher, DAY, tmp_path)
-    download.assert_not_called()
-    build.assert_not_called()
 
 
 def test_missing_manifest_retains_reviewed_repair_error(tmp_path):

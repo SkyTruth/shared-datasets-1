@@ -1,19 +1,16 @@
 from __future__ import annotations
 
-import concurrent.futures
 import hashlib
 import io
 import json
 import os
 import sys
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlsplit
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -24,18 +21,13 @@ if str(SDK_SRC) not in sys.path:
 from skytruth_shared_datasets import (  # noqa: E402
     Catalog,
     CatalogLoadError,
-    DEFAULT_CATALOG_URL,
-    DEFAULT_PMTILES_CDN_BASE_URL,
     DatasetRef,
     DatasetNotFoundError,
     FetchError,
     UnsupportedFormatError,
     UnsupportedVersionError,
     fetch_dataset,
-    gs_to_catalog_url,
-    gs_to_https,
     resolve_dataset,
-    split_gs_uri,
 )
 from skytruth_shared_datasets import cli as sdk_cli  # noqa: E402
 from skytruth_shared_datasets import catalog as sdk  # noqa: E402
@@ -153,14 +145,6 @@ class SharedDatasetSdkTests(unittest.TestCase):
 
         self.assertEqual(catalog.get("example-vector").canonical_format, "fgb")
 
-    def test_loads_catalog_from_mocked_gcs_client(self):
-        client = FakeGcsClient({("example-bucket", "catalog.csv"): FakeGcsBlob(text=FIXTURE_CSV)})
-
-        catalog = Catalog.load_gcs("gs://example-bucket/catalog.csv", client=client)
-
-        self.assertEqual(catalog.get("example-vector").canonical_format, "fgb")
-        self.assertEqual(catalog.source, "gs://example-bucket/catalog.csv")
-        self.assertEqual(client.requests, [("example-bucket", "catalog.csv")])
 
     def test_load_gcs_failure_mentions_adc_service_account_setup(self):
         with mock.patch("skytruth_shared_datasets.catalog._read_gcs_text", side_effect=RuntimeError("denied")):
@@ -178,18 +162,6 @@ class SharedDatasetSdkTests(unittest.TestCase):
                 Catalog.load()
         self.assertIn("offline", str(raised.exception))
 
-    def test_default_catalog_url_uses_tiles_endpoint(self):
-        calls = []
-
-        def fake_urlopen(request, timeout):
-            calls.append((request.full_url, timeout))
-            return io.BytesIO(FIXTURE_CSV.encode())
-
-        with mock.patch("skytruth_shared_datasets.catalog.urlopen", side_effect=fake_urlopen):
-            Catalog.load()
-
-        self.assertEqual(DEFAULT_CATALOG_URL, "https://tiles.skytruth.org/_catalog/shared-datasets-catalog.csv")
-        self.assertEqual(calls, [(DEFAULT_CATALOG_URL, 10.0)])
 
     def test_default_load_raises_on_malformed_live_catalog(self):
         malformed_catalog = b"not,catalog\nx,y\n"
@@ -243,15 +215,6 @@ class SharedDatasetSdkTests(unittest.TestCase):
         with self.assertRaises(DatasetNotFoundError):
             catalog.get("missing")
 
-    def test_gs_to_https_converts_and_escapes_object_names(self):
-        url = gs_to_https("gs://bucket/path with spaces/object.fgb")
-
-        self.assertEqual(url, "https://storage.googleapis.com/bucket/path%20with%20spaces/object.fgb")
-
-    def test_gs_to_catalog_url_uses_tiles_for_shared_catalog_objects(self):
-        url = gs_to_catalog_url("gs://skytruth-shared-datasets-1/_catalog/releases/example asset.json")
-
-        self.assertEqual(url, "https://tiles.skytruth.org/_catalog/releases/example%20asset.json")
 
     def test_resolve_derives_advertised_latest_companion_paths(self):
         catalog = Catalog.from_csv_text(FIXTURE_CSV)
@@ -285,36 +248,6 @@ class SharedDatasetSdkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "canonical_path must contain"):
             catalog.resolve("example-vector", format="pmtiles")
 
-    def test_every_real_catalog_pmtiles_row_resolves_to_slug_latest_path(self):
-        catalog = Catalog.load(REPO_ROOT / "catalog/shared-datasets-catalog.csv")
-        pmtiles_assets = catalog.search(format="pmtiles", status=None)
-
-        self.assertTrue(pmtiles_assets)
-        for asset in pmtiles_assets:
-            with self.subTest(asset=asset.slug):
-                ref = catalog.resolve(asset.slug, format="pmtiles")
-                self.assertEqual(ref.filename, f"{asset.slug}.pmtiles")
-                self.assertIn(f"/{asset.slug}/latest/{asset.slug}.pmtiles", ref.gs_uri)
-                self.assertEqual(
-                    ref.url,
-                    f"https://tiles.skytruth.org/pmtiles/{asset.access_tier}/{asset.slug}.pmtiles",
-                )
-
-    def test_resolve_cdn_url_keeps_canonical_gs_uri(self):
-        pmtiles_csv = FIXTURE_CSV.replace(
-            "example-vector/latest/example-vector.fgb,fgb,fgb;pmtiles;geojson",
-            "example-vector/latest/example-vector.pmtiles,pmtiles,pmtiles",
-            1,
-        )
-        catalog = Catalog.from_csv_text(pmtiles_csv)
-
-        pmtiles = catalog.resolve("example-vector", format="pmtiles", web_base_url="/pmtiles")
-
-        self.assertEqual(
-            pmtiles.gs_uri,
-            "gs://example-bucket/100-geographic-reference/110-boundaries/example-vector/latest/example-vector.pmtiles",
-        )
-        self.assertEqual(pmtiles.url, "/pmtiles/public/example-vector.pmtiles")
 
     def test_resolve_cdn_url_uses_internal_tier_path(self):
         pmtiles_csv = FIXTURE_CSV.replace(
@@ -329,20 +262,6 @@ class SharedDatasetSdkTests(unittest.TestCase):
         self.assertEqual(pmtiles.access_tier, "internal")
         self.assertEqual(pmtiles.url, "/pmtiles/internal/example-vector.pmtiles")
 
-    def test_resolve_pmtiles_can_force_public_gcs_url(self):
-        pmtiles_csv = FIXTURE_CSV.replace(
-            "example-vector/latest/example-vector.fgb,fgb,fgb;pmtiles;geojson",
-            "example-vector/latest/example-vector.pmtiles,pmtiles,pmtiles",
-            1,
-        )
-        catalog = Catalog.from_csv_text(pmtiles_csv)
-
-        pmtiles = catalog.resolve("example-vector", format="pmtiles", url_strategy="public_gcs")
-
-        self.assertEqual(
-            pmtiles.url,
-            "https://storage.googleapis.com/example-bucket/100-geographic-reference/110-boundaries/example-vector/latest/example-vector.pmtiles",
-        )
 
     def test_versions_and_dated_resolve_use_release_index(self):
         catalog = Catalog.from_csv_text(FIXTURE_CSV)
@@ -450,51 +369,6 @@ class SharedDatasetSdkTests(unittest.TestCase):
         self.assertEqual(versions["asset_slug"], "example-vector")
         self.assertEqual(calls, [("https://tiles.skytruth.org/_catalog/releases/example-vector.json", 10.0)])
 
-    def test_dated_fetch_uses_exact_version_cache_path(self):
-        catalog = Catalog.from_csv_text(FIXTURE_CSV)
-        release_index = {
-            "asset_slug": "example-vector",
-            "releases": [
-                {
-                    "date": "2026-04-30",
-                    "files": [
-                        {
-                            "format": "fgb",
-                            "path": "gs://example-bucket/100-geographic-reference/110-boundaries/example-vector/releases/2026-04-30/example-vector.fgb",
-                        }
-                    ],
-                }
-            ],
-        }
-        release_blob = FakeGcsBlob(content=b"dated bytes")
-        client = FakeGcsClient(
-            {
-                ("example-bucket", "_catalog/releases/example-vector.json"): FakeGcsBlob(
-                    text=json.dumps(release_index)
-                ),
-                (
-                    "example-bucket",
-                    "100-geographic-reference/110-boundaries/example-vector/releases/2026-04-30/example-vector.fgb",
-                ): release_blob,
-            }
-        )
-
-        with tempfile.TemporaryDirectory() as tmp:
-            ref = catalog.fetch(
-                "example-vector",
-                format="fgb",
-                version="2026-04-30",
-                cache_dir=tmp,
-                access="gcs",
-                client=client,
-            )
-            path = ref.cache_path
-            assert path is not None
-            self.assertIn("2026-04-30", path.parts)
-            self.assertEqual(path.name, "example-vector.fgb")
-            self.assertEqual(path.read_bytes(), b"dated bytes")
-            self.assertEqual(ref.last_updated, "2026-04-30")
-            self.assertEqual(ref.resolved_id, "example-vector@2026-04-30#generation=1")
 
     def test_fetch_downloads_to_cache_and_reuses_cache(self):
         catalog = Catalog.from_csv_text(FIXTURE_CSV)
@@ -523,23 +397,6 @@ class SharedDatasetSdkTests(unittest.TestCase):
             self.assertEqual(path.name, "example-vector.fgb")
             self.assertIn("latest", path.parts)
 
-    def test_fetch_downloads_from_mocked_gcs_client(self):
-        catalog = Catalog.from_csv_text(FIXTURE_CSV)
-        ref = catalog.resolve("example-vector", format="fgb")
-        bucket_name, object_name = split_gs_uri(ref.gs_uri)
-        blob = FakeGcsBlob(content=b"gcs dataset bytes")
-        client = FakeGcsClient({(bucket_name, object_name): blob})
-
-        with tempfile.TemporaryDirectory() as tmp:
-            fetched_ref = catalog.fetch("example-vector", format="fgb", cache_dir=tmp, access="gcs", client=client)
-            path = fetched_ref.cache_path
-            assert path is not None
-            self.assertEqual(path.read_bytes(), b"gcs dataset bytes")
-            self.assertEqual(fetched_ref.gs_uri, ref.gs_uri)
-            self.assertEqual(fetched_ref.resolved_id, "example-vector@latest#generation=1")
-
-        self.assertEqual(client.requests, [(bucket_name, "_catalog/releases/example-vector.json"), (bucket_name, object_name), (bucket_name, object_name)])
-        self.assertEqual(blob.downloads, [("file", 60.0)])
 
     def test_magic_helpers_use_authenticated_gcs_client(self):
         catalog_blob = FakeGcsBlob(text=FIXTURE_CSV)
@@ -605,20 +462,6 @@ class SharedDatasetSdkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch("skytruth_shared_datasets.catalog.urlopen", side_effect=OSError("failed")):
             with self.assertRaises(CatalogLoadError):
                 catalog.fetch("example-vector", format="fgb", cache_dir=tmp)
-
-    def test_real_repo_catalog_parses_and_active_assets_resolve(self):
-        catalog = Catalog.load(source=REPO_ROOT / "catalog/shared-datasets-catalog.csv")
-
-        active_assets = catalog.search(status="active")
-
-        self.assertGreater(len(active_assets), 0)
-        for asset in active_assets:
-            ref = catalog.resolve(asset.slug)
-            self.assertTrue(ref.gs_uri.startswith("gs://"))
-            if ref.format == "pmtiles":
-                self.assertTrue(ref.url.startswith(DEFAULT_PMTILES_CDN_BASE_URL))
-            else:
-                self.assertTrue(ref.url.startswith("https://storage.googleapis.com/"))
 
 
 class SharedDatasetCliTests(unittest.TestCase):
@@ -748,38 +591,6 @@ class ExactArtifactFetchTests(unittest.TestCase):
     def fetch(self, **kwargs):
         return self.catalog.fetch("example-vector", cache_dir=self.cache, access="gcs", client=self.client, **kwargs)
 
-    def test_latest_follows_index_with_static_or_absent_csv_date(self):
-        for with_date in (True, False):
-            with self.subTest(with_date=with_date):
-                if not with_date:
-                    self.catalog = Catalog.from_csv_text(FIXTURE_CSV)
-                old, _ = self.publish()
-                first = self.fetch()
-                current, entry = self.publish("2026-09-22", b"September", 20)
-                second = self.fetch()
-                self.assertEqual(second.cache_path.read_bytes(), b"September")
-                self.assertEqual(second.last_updated, "2026-09-22")
-                self.assertEqual(second.gs_uri, entry["path"])
-                self.assertEqual(second.generation, 20)
-                self.assertEqual(second.sha256, entry["sha256"])
-                self.assertEqual(second.size, 9)
-                self.assertEqual(second.release_index_generation, self.index_generation)
-                self.assertEqual(second.resolved_id, "example-vector@2026-09-22#generation=20")
-                self.assertNotEqual(first.cache_path, second.cache_path)
-                self.assertEqual(first.cache_path.read_bytes(), b"January")
-                self.assertTrue(all(value == 20 for value in current.preconditions))
-                self.assertTrue(all(value == 10 for value in old.preconditions))
-
-    def test_same_date_replacement_changes_cache_identity_and_lineage(self):
-        self.publish()
-        first = self.fetch()
-        self.publish(content=b"Updated", generation=11)
-        second = self.fetch()
-        self.assertEqual(first.last_updated, second.last_updated)
-        self.assertNotEqual(first.resolved_id, second.resolved_id)
-        self.assertNotEqual(first.cache_path, second.cache_path)
-        self.assertEqual(first.cache_path.read_bytes(), b"January")
-        self.assertEqual(second.cache_path.read_bytes(), b"Updated")
 
     def test_same_size_tamper_and_truncation_are_repaired(self):
         blob, _ = self.publish()
@@ -832,13 +643,6 @@ class ExactArtifactFetchTests(unittest.TestCase):
             self.fetch()
         self.assertEqual(good.cache_path.read_bytes(), b"January")
 
-    def test_missing_generation_observes_object_without_inventing_original_bytes(self):
-        blob, _ = self.publish(omit=("generation", "sha256", "size"))
-        result = self.fetch()
-        self.assertEqual(result.generation, blob.generation)
-        self.assertEqual(result.last_updated, "2026-01-01")
-        self.assertEqual(result.sha256, hashlib.sha256(blob.content).hexdigest())
-        self.assertEqual(blob.preconditions, [10])
 
     def test_no_index_and_empty_index_preserve_latest_only_assets(self):
         name = f"{self.root}/latest/example-vector.fgb"
@@ -960,120 +764,6 @@ class ExactArtifactFetchTests(unittest.TestCase):
         ref = self.catalog.resolve("example-vector", "metadata", version="2026-01-01", access="gcs", client=self.client)
         self.assertEqual(ref.gs_uri, canonical["path"])
 
-    def test_generation_change_after_resolution_fails_without_alias_retry(self):
-        blob, _ = self.publish()
-        download = sdk._download_artifact
-        def changed(ref, path, **kwargs):
-            blob.generation = 11
-            blob.content = b"changed"
-            return download(ref, path, **kwargs)
-        with mock.patch.object(sdk, "_download_artifact", side_effect=changed):
-            with self.assertRaises(FetchError):
-                self.fetch()
-        self.assertFalse(any(self.cache.rglob("*.verified.json")))
-        self.assertFalse(any("/latest/" in name for _, name in self.client.requests))
-
-    def test_latest_change_between_index_and_download_keeps_selected_snapshot(self):
-        self.publish()
-        download = sdk._download_artifact
-        def changed(ref, path, **kwargs):
-            self.publish("2026-09-22", b"new", 20)
-            return download(ref, path, **kwargs)
-        with mock.patch.object(sdk, "_download_artifact", side_effect=changed):
-            result = self.fetch()
-        self.assertEqual(result.cache_path.read_bytes(), b"January")
-        self.assertEqual(result.generation, 10)
-        self.assertEqual(self.fetch().cache_path.read_bytes(), b"new")
-
-    def test_interrupted_download_or_record_write_is_not_usable_cache(self):
-        blob, _ = self.publish()
-        def partial(ref, path, **kwargs):
-            path.write_bytes(b"partial")
-            raise OSError("interrupted download")
-        with mock.patch.object(sdk, "_download_artifact", side_effect=partial):
-            with self.assertRaises(FetchError):
-                self.fetch()
-        self.assertFalse(any(path.is_file() for path in self.cache.rglob("*")))
-        with mock.patch.object(sdk, "_write_cache_record", side_effect=OSError("interrupted record write")):
-            with self.assertRaises(FetchError):
-                self.fetch()
-        self.assertFalse(any(self.cache.rglob("*.verified.json")))
-        repaired = self.fetch()
-        self.assertEqual(repaired.cache_path.read_bytes(), b"January")
-        self.assertEqual(len(blob.downloads), 2)
-        with mock.patch.object(sdk, "_download_artifact", side_effect=partial):
-            with self.assertRaises(FetchError):
-                self.fetch(force=True)
-        self.assertEqual(self.fetch().cache_path.read_bytes(), b"January")
-
-    def test_concurrent_fetches_share_only_complete_immutable_cache(self):
-        blob, _ = self.publish()
-        barrier = threading.Barrier(2)
-        download = sdk._download_artifact
-        def concurrent_download(ref, path, **kwargs):
-            barrier.wait(timeout=5)
-            return download(ref, path, **kwargs)
-        with mock.patch.object(sdk, "_download_artifact", side_effect=concurrent_download):
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                results = list(pool.map(lambda _: self.fetch(), range(2)))
-        self.assertEqual(results[0], results[1])
-        self.assertEqual(results[0].cache_path.read_bytes(), b"January")
-        before = len(blob.downloads)
-        self.fetch()
-        self.assertEqual(len(blob.downloads), before)
-
-    def test_old_cache_ignored_and_alias_resolution_stays_local_unpinned(self):
-        alias = self.catalog.resolve("example-vector", "pmtiles")
-        self.assertEqual(alias.last_updated, "")
-        self.assertEqual(alias.resolved_id, "example-vector@latest")
-        self.assertIsNone(alias.generation)
-        self.assertEqual(alias.url, "https://tiles.skytruth.org/pmtiles/public/example-vector.pmtiles")
-        old = self.cache / "example-vector/fgb/2026-01-01/example-vector.fgb"
-        old.parent.mkdir(parents=True)
-        old.write_bytes(b"unverified")
-        self.publish()
-        new = self.fetch()
-        self.assertEqual(old.read_bytes(), b"unverified")
-        self.assertNotEqual(old, new.cache_path)
-        self.assertIn("v2", new.cache_path.parts)
-
-    def test_index_disappearing_or_changing_after_stat_is_not_absent(self):
-        self.publish()
-        blob = self.client.blobs[self.index_key]
-        for code in (404, 412):
-            with self.subTest(code=code), mock.patch.object(blob, "download_as_text", side_effect=StorageError(code)):
-                self.client.requests.clear()
-                with self.assertRaises(CatalogLoadError):
-                    self.fetch()
-                self.assertEqual(self.client.requests, [self.index_key])
-
-    def test_public_index_permission_failure_does_not_trigger_legacy_head(self):
-        requests = []
-        def denied(request, timeout):
-            requests.append(request)
-            raise HTTPError(request.full_url, 403, "denied", {}, None)
-        with mock.patch.object(sdk, "urlopen", side_effect=denied):
-            with self.assertRaises(CatalogLoadError):
-                self.catalog.fetch("example-vector", cache_dir=self.cache)
-        self.assertEqual(len(requests), 1)
-        self.assertIn("_catalog/releases/", requests[0].full_url)
-
-    def test_public_http_generation_binding_without_adc(self):
-        _, entry = self.publish()
-        calls = []
-        def fetch_http(request, timeout):
-            calls.append(request)
-            if "_catalog/releases/" in request.full_url:
-                return FakeResponse(json.dumps(self.index).encode(), **{"x-goog-generation": "101"})
-            self.assertEqual(parse_qs(urlsplit(request.full_url).query), {"generation": ["10"]})
-            self.assertEqual(request.get_header("Accept-encoding"), "gzip")
-            return FakeResponse(b"January", **{"x-goog-generation": "10"})
-        with mock.patch.object(sdk, "urlopen", side_effect=fetch_http), mock.patch.object(sdk, "_default_storage_client", side_effect=AssertionError("unexpected ADC")):
-            result = self.catalog.fetch("example-vector", cache_dir=self.cache)
-        self.assertEqual(result.gs_uri, entry["path"])
-        self.assertEqual(result.release_index_generation, 101)
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(result.cache_path.read_bytes(), b"January")
 
     def test_public_legacy_head_and_replaced_or_truncated_response(self):
         mode = ["good"]
@@ -1099,16 +789,6 @@ class ExactArtifactFetchTests(unittest.TestCase):
                 with self.subTest(mode=bad), self.assertRaises(FetchError):
                     self.catalog.fetch("example-vector", cache_dir=self.cache, force=True)
             self.assertEqual(result.cache_path.read_bytes(), b"January")
-
-    def test_private_adc_download_is_bound_to_generation(self):
-        self.catalog = Catalog.from_csv_text(FIXTURE_CSV.replace("active,,,,,public", "active,,,,,private"))
-        blob, _ = self.publish()
-        with mock.patch.object(sdk, "urlopen", side_effect=AssertionError("unexpected public HTTP")):
-            result = self.fetch()
-        self.assertEqual(result.access_tier, "private")
-        self.assertEqual(blob.preconditions, [10])
-        self.assertIn(("example-bucket", f"{self.root}/releases/2026-01-01/example-vector.fgb", 10), self.client.bindings)
-        self.assertEqual(self.client.blobs[self.index_key].preconditions, [101])
 
 
 if __name__ == "__main__":

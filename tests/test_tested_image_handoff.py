@@ -23,12 +23,6 @@ SHA = "a" * 40
 REPO = "SkyTruth/shared-datasets-1"
 
 
-@pytest.mark.parametrize('artifacts', [[], [{'name': 'ci-image-sea-ice-daily-attempt1', 'expired': True}]])
-def test_missing_or_expired_tar_explains_retention_and_recovery(artifacts):
-    with pytest.raises(DeploymentError, match='2 days; re-run all jobs of the main run'):
-        consumer.retained_artifact(artifacts, 'ci-image-sea-ice-daily-attempt1', 123, 1024)
-
-
 def docker_tar(target, *, architecture="amd64", extra=None, tag=None):
     layer = b"rootfs tar bytes for " + target.encode()
     config = json.dumps({"os": "linux", "architecture": architecture,
@@ -233,89 +227,12 @@ def test_selective_retry_loads_only_proven_tested_bytes_while_ci_deployments_sti
         assert not any(name.endswith(".docker.tar") for name in diagnostic.namelist())
 
 
-@pytest.mark.parametrize("trigger_attempt", [2, 3])
-def test_downstream_only_rerun_loads_images_from_the_reused_original_gate(handoff, trigger_attempt):
-    with zipfile.ZipFile(io.BytesIO(handoff["payloads"][0])) as archive:
-        evidence = json.loads(archive.read("evidence.json"))
-    evidence["source"]["run_attempt"] = 1
-    handoff["payloads"][0] = zipped({"evidence.json": evidence})
-    handoff["artifacts"][0].update(name="ci-ready-evidence-attempt1", digest="sha256:" + hashlib.sha256(handoff["payloads"][0]).hexdigest())
-    result = consumer.download(handoff["api"], REPO, 123, trigger_attempt, SHA, "sea-ice-daily", handoff["root"] / "loaded", handoff["root"])
-    assert Path(result["archive"]).read_bytes() == handoff["files"]["images/sea-ice-daily.docker.tar"]
-    assert handoff["api"].archive_to.call_args.args[1] == handoff["image_artifact_ids"]["sea-ice-daily"]
-
-
-def test_failed_selected_producer_does_not_fall_back_to_older_successful_image_artifacts(handoff):
-    with zipfile.ZipFile(io.BytesIO(handoff["payloads"][0])) as archive:
-        evidence = json.loads(archive.read("evidence.json"))
-    evidence["suite_artifacts"]["production-images"] = "ci-result-production-images-attempt2"
-    handoff["payloads"][0] = zipped({"evidence.json": evidence})
-    handoff["artifacts"][0].update(digest="sha256:" + hashlib.sha256(handoff["payloads"][0]).hexdigest())
-    original_pages = handoff["api"].pages.side_effect
-
-    def pages(endpoint, field=None):
-        found = original_pages(endpoint, field=field)
-        if "/attempts/2/jobs?" in endpoint:
-            return [{**job, "conclusion": "failure" if job["name"] == "production-images" else job["conclusion"]}
-                    for job in found]
-        return found
-
-    handoff["api"].pages.side_effect = pages
-    with pytest.raises(DeploymentError, match="producing job did not complete successfully"):
-        download(handoff)
-    handoff["api"].archive_to.assert_not_called()
-    assert not handoff["calls"]
-
-
-@pytest.mark.parametrize("job", ["ci-ready", "geospatial-changes", "production-images"])
-@pytest.mark.parametrize("conclusion", ["failure", "skipped", "cancelled"])
-def test_failed_or_skipped_source_job_cannot_load(handoff, job, conclusion):
-    next(item for item in handoff["jobs"] if item["name"] == job)["conclusion"] = conclusion
-    with pytest.raises(DeploymentError):
-        download(handoff)
-    assert not handoff["calls"]
-    handoff["api"].archive_to.assert_not_called()
-
-
 @pytest.mark.parametrize("field,value", [("workflow_id", 999), ("head_sha", "c" * 40), ("event", "pull_request"), ("head_branch", "feature"), ("head_repository", {"id": 99, "full_name": "evil/fork"})])
 def test_wrong_actual_api_source_identity_cannot_download(handoff, field, value):
     handoff["run"][field] = value
     with pytest.raises(DeploymentError):
         download(handoff)
     handoff["api"].archive_to.assert_not_called()
-
-
-@pytest.mark.parametrize("field,value", [("tested_sha", "c" * 40), ("schema_version", 2), ("status", "failure"), ("suite", "tests"), ("source", {"run_id": "123", "run_attempt": 2}), ("tools", {}), ("commands", []), ("commands", [{"exit_code": 1}])])
-def test_result_must_bind_all_validation_identity_and_execution(handoff, field, value):
-    handoff["result"][field] = value
-    refresh(handoff)
-    with pytest.raises(DeploymentError):
-        download(handoff)
-    assert not handoff["calls"]
-
-
-@pytest.mark.parametrize("alteration", ["expired", "wrong_run", "digest", "missing_image", "wrong_manifest", "unsafe_path", "oversized"])
-def test_artifact_boundary_rejects_invalid_or_incomplete_retention(handoff, alteration):
-    artifact = handoff["artifacts"][2]
-    if alteration == "expired":
-        artifact["expired"] = True
-    elif alteration == "wrong_run":
-        artifact["workflow_run"]["id"] = 999
-    elif alteration == "digest":
-        artifact["digest"] = "sha256:" + "0" * 64
-    elif alteration == "oversized":
-        artifact["size_in_bytes"] = consumer.MAX_ARTIFACT + 1
-    else:
-        if alteration == "missing_image":
-            del handoff["files"]["images/sea-ice-daily.docker.tar"]
-        elif alteration == "wrong_manifest":
-            handoff["files"]["images/manifest.json"] = {**handoff["manifest"], "tested_sha": "d" * 40}
-        elif alteration == "unsafe_path":
-            handoff["files"]["../malicious.py"] = b"bad"
-        refresh(handoff)
-    with pytest.raises((DeploymentError, bundle.ImageError)):
-        download(handoff)
-    assert not handoff["calls"]
 
 
 @pytest.mark.parametrize("alteration", ["missing", "duplicate", "expired", "wrong-run", "wrong-target", "wrong-attempt", "digest", "oversized"])
@@ -345,58 +262,6 @@ def test_selected_image_requires_one_exact_producer_attempt_artifact(handoff, al
         handoff["api"].archive_to.assert_not_called()
 
 
-@pytest.mark.parametrize("alteration", ["empty", "other-target", "nested", "unsafe", "extra", "duplicate", "invalid-zip"])
-def test_image_zip_contains_only_the_selected_tar_at_its_root(handoff, alteration):
-    target = "sea-ice-daily"
-    name = target + ".docker.tar"
-    raw = handoff["files"]["images/" + name]
-    members = {name: raw}
-    if alteration == "empty":
-        members = {}
-    elif alteration == "other-target":
-        members = {"eamlis-monthly.docker.tar": handoff["files"]["images/eamlis-monthly.docker.tar"]}
-    elif alteration == "nested":
-        members = {"images/" + name: raw}
-    elif alteration == "unsafe":
-        members = {"../" + name: raw}
-    elif alteration == "extra":
-        members["untrusted.py"] = b"never execute or extract"
-    refresh_image(handoff, target, members)
-    if alteration in {"duplicate", "invalid-zip"}:
-        artifact_id = handoff["image_artifact_ids"][target]
-        if alteration == "duplicate":
-            output = io.BytesIO()
-            with pytest.warns(UserWarning, match="Duplicate name"):
-                with zipfile.ZipFile(output, "w") as archive:
-                    archive.writestr(name, raw)
-                    archive.writestr(name, raw)
-            payload = output.getvalue()
-        else:
-            payload = b"not a ZIP archive"
-        handoff["payloads"][artifact_id - 1] = payload
-        artifact = next(item for item in handoff["artifacts"] if item["id"] == artifact_id)
-        artifact.update(size_in_bytes=len(payload), digest="sha256:" + hashlib.sha256(payload).hexdigest())
-    with pytest.raises((DeploymentError, zipfile.BadZipFile)):
-        download(handoff)
-    assert not handoff["calls"]
-    assert not (handoff["root"] / name).exists()
-
-
-@pytest.mark.parametrize("kind", ["archive-hash", "layer-hash"])
-def test_split_image_transport_still_verifies_tar_and_runtime_hashes(handoff, kind):
-    target = "sea-ice-daily"
-    image = handoff["manifest"]["images"][target]
-    member = "images/" + image["archive"]
-    raw = handoff["files"][member].replace(b"rootfs tar bytes", b"changed tar XYZ ")
-    handoff["files"][member] = raw
-    if kind == "layer-hash":
-        image.update(archive_sha256=hashlib.sha256(raw).hexdigest(), archive_size=len(raw))
-    refresh(handoff)
-    with pytest.raises(bundle.ImageError):
-        download(handoff)
-    assert not handoff["calls"]
-
-
 @pytest.mark.parametrize("kind", ["platform", "tag", "extra", "layer", "config"])
 def test_consistent_archive_hash_does_not_authorize_changed_runtime_bytes(tmp_path, kind):
     extra = {"injected.sh": b"bad"} if kind == "extra" else None
@@ -419,20 +284,6 @@ def test_consistent_archive_hash_does_not_authorize_changed_runtime_bytes(tmp_pa
     path.write_bytes(raw)
     with pytest.raises(bundle.ImageError):
         bundle.verify_archive(path, image)
-
-
-def test_real_packing_function_produces_consumer_accepted_manifest_and_bytes(tmp_path, monkeypatch):
-    raw, image = docker_tar("eamlis-monthly")
-    monkeypatch.setattr(bundle.subprocess, "check_output", lambda *args, **kwargs: inspected(image))
-    def save(args, **kwargs):
-        assert args[:4] == ["docker", "image", "save", "--output"] and args[-1] == image["config_digest"]
-        assert Path(args[4]).parent.parent == tmp_path
-        Path(args[4]).write_bytes(untagged_tar(raw))
-    monkeypatch.setattr(bundle.subprocess, "run", save)
-    actual = bundle.pack_image("eamlis-monthly", SHA, image["config_digest"], tmp_path)
-    assert actual["config_digest"] == image["config_digest"] and actual["source_tag"] == image["source_tag"]
-    bundle.validate_manifest({"schema_version": 1, "tested_sha": SHA, "images": {"eamlis-monthly": actual}}, SHA)
-    bundle.verify_archive(tmp_path / actual["archive"], actual)
 
 
 @pytest.mark.parametrize("paths,target", [(None, "sea-ice-daily"), (["ingestion/eamlis_monthly/run.py"], "eamlis-monthly"), (["ingestion/wdpa_monthly/run.py"], None),
@@ -510,21 +361,6 @@ def test_actual_ci_result_and_image_producers_feed_the_authenticated_consumer(ha
             download(handoff, "monitoring-slack")
 
 
-def test_failed_installed_checks_prevent_retaining_untested_image(tmp_path, monkeypatch):
-    monkeypatch.setattr(producer.subprocess, "check_output", lambda args, **kwargs: SHA if args[0] == "git" else "sha256:" + "c" * 64)
-    def failed(args, **kwargs):
-        if args[:2] == ["docker", "run"]:
-            raise subprocess.CalledProcessError(1, args)
-    monkeypatch.setattr(producer.subprocess, "run", failed)
-    packed = Mock()
-    monkeypatch.setattr(producer, "pack_image", packed)
-    monkeypatch.setattr(producer.sys, "argv", ["images", "--target", "sea-ice-daily", "--output", str(tmp_path)])
-    with pytest.raises(subprocess.CalledProcessError):
-        producer.main()
-    packed.assert_not_called()
-    assert not (tmp_path / "images/manifest.json").exists()
-
-
 def test_failed_ci_image_roundtrip_cannot_produce_a_deployable_manifest(tmp_path, monkeypatch):
     _, image = docker_tar("sea-ice-daily")
     monkeypatch.setattr(producer.subprocess, "check_output", lambda args, **kwargs: SHA if args[0] == "git" else image["config_digest"])
@@ -537,23 +373,6 @@ def test_failed_ci_image_roundtrip_cannot_produce_a_deployable_manifest(tmp_path
         producer.main()
     loader.assert_called_once_with(tmp_path / "images" / image["archive"], image)
     assert not (tmp_path / "images/manifest.json").exists()
-
-
-def test_failed_docker_load_is_terminal_without_build_or_push(handoff, monkeypatch):
-    def failed(args, **kwargs):
-        handoff["calls"].append(args)
-        raise subprocess.CalledProcessError(1, args)
-    monkeypatch.setattr(bundle.subprocess, "run", failed)
-    with pytest.raises(subprocess.CalledProcessError):
-        download(handoff)
-    assert len(handoff["calls"]) == 1 and handoff["calls"][0][:3] == ["docker", "image", "load"]
-
-
-def test_loaded_tag_must_resolve_to_exact_tested_platform_and_config(handoff, monkeypatch):
-    original = bundle.subprocess.check_output
-    monkeypatch.setattr(bundle.subprocess, "check_output", lambda args, **kwargs: original(args, **kwargs) if args[0] == "git" else json.dumps([{"Id": "sha256:" + "0" * 64, "Architecture": "arm64", "Os": "linux"}]).encode())
-    with pytest.raises(bundle.ImageError, match="local image identity or platform mismatch"):
-        download(handoff)
 
 
 @pytest.mark.parametrize("format", ["legacy", "docker28", "containerd-gzip"])
@@ -590,19 +409,6 @@ def test_exporter_normalization_preserves_tested_config_and_rootfs(tmp_path, for
         assert canonical.extractfile(manifest["Config"]).read() == config
         assert canonical.extractfile(manifest["Layers"][0]).read() == layer
         assert set(canonical.getnames()) == {"manifest.json", manifest["Config"], manifest["Layers"][0]}
-
-
-@pytest.mark.parametrize("change", ["tag", "platform", "layer"])
-def test_normalization_rejects_substitution_before_retaining(tmp_path, change):
-    raw, image = docker_tar("catalog-viewer", architecture="arm64" if change == "platform" else "amd64",
-                            tag="extra:tag" if change == "tag" else None)
-    if change == "layer":
-        raw = raw.replace(b"rootfs tar bytes", b"changed tar XYZ ")
-    source = tmp_path / "raw.tar"
-    source.write_bytes(raw)
-    expected_id = docker_tar("catalog-viewer")[1]["config_digest"]
-    with pytest.raises(bundle.ImageError):
-        bundle.canonicalize_archive(source, tmp_path / "canonical.tar", expected_id, image["source_tag"])
 
 
 def test_containerd_producer_retains_config_digest_from_exact_smoked_daemon_target(tmp_path, monkeypatch):

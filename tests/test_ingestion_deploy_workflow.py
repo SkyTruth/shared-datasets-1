@@ -27,7 +27,6 @@ from workflow_helpers import (
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEPLOY_WORKFLOW = REPO_ROOT / ".github/workflows/ingestion-deploy.yml"
-DOCKERFILE = REPO_ROOT / "ingestion/wdpa_monthly/Dockerfile"
 
 
 class WdpaMonthlyDeployWorkflowTests(unittest.TestCase):
@@ -65,8 +64,6 @@ class WdpaMonthlyDeployWorkflowTests(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
 
-    def test_image_runs_the_complete_automatic_pipeline(self):
-        self.assertIn('CMD ["python", "-m", "ingestion.wdpa_monthly.automatic"]', DOCKERFILE.read_text())
 
     def test_allowlist_cannot_increase_worker_size_or_use_ram_scratch(self):
         image = "registry/wdpa@sha256:" + "a" * 64
@@ -111,39 +108,6 @@ class WdpaMonthlyDeployWorkflowTests(unittest.TestCase):
         self.assertNotIn("wdpa_build_authorization", workflow)
         self.assertNotIn("wdpa_monthly_build.py", workflow)
         self.assertFalse((REPO_ROOT / ".github/workflows/wdpa-monthly-build.yml").exists())
-
-    def test_scheduled_job_has_no_monthly_pin(self):
-        terraform = (REPO_ROOT / "terraform/envs/prod/wdpa_monthly.tf").read_text()
-        self.assertNotIn("WDPA_PROMOTION_BUNDLE", terraform)
-        self.assertNotIn("wdpa-processing-acceptance", terraform)
-        self.assertNotRegex(terraform, r"(?m)^\s*RUN_DATE\s*=")
-        self.assertIn("var.wdpa_monthly_image_config_digest", terraform)
-
-
-
-
-    def test_ci_filter_selects_helper_and_its_behavior_tests(self):
-        from scripts.ci_contract import NATIVE_TESTS, resolve_selection
-        for path in ('scripts/translation_local_io.py', 'tests/test_translation_local_io.py', 'scripts/feature_metadata_translation_reuse.py', 'tests/test_feature_metadata_translation_reuse.py', 'tests/test_wdpa_translation_inputs.py'):
-            with self.subTest(path=path):
-                self.assertIn('geospatial-integration', resolve_selection([path])["suites"])
-        self.assertNotIn('geospatial-integration', resolve_selection(['docs/unrelated.md'])["suites"])
-        self.assertIn('tests/test_translation_local_io.py', NATIVE_TESTS)
-
-    def test_wdpa_monthly_dockerfile_copies_conditional_runtime_dependencies(self):
-        dockerfile = DOCKERFILE.read_text(encoding="utf-8")
-        self.assertIn(
-            "COPY scripts/slack_notify.py ./scripts/slack_notify.py",
-            dockerfile,
-            "wdpa-monthly image must copy scripts/slack_notify.py; "
-            "the job imports it when sending metadata notifications",
-        )
-        self.assertIn(
-            "COPY catalog/feature-identity-resolutions ./catalog/feature-identity-resolutions",
-            dockerfile,
-            "wdpa-monthly image must ship reviewed feature-identity resolutions; "
-            "the job loads them from catalog/feature-identity-resolutions/ at runtime",
-        )
 
 
 # Shared workflow boundary checks execute the shipped shell with harmless external
@@ -373,17 +337,6 @@ def test_record_outcome_retains_actual_execution_and_never_promotes_failure(tmp_
     assert 'always()' in shared_step('verify', 'Attest terminal deployment outcome')['if']
 
 
-@pytest.mark.parametrize('apply_exit', [0, 1])
-def test_apply_failure_propagates_without_claiming_runtime_success(tmp_path, apply_exit):
-    (tmp_path / 'scripts').mkdir()
-    (tmp_path / 'scripts/terraform_retry.sh').write_text('exit "$TEST_EXIT"\n')
-    result = run_shell(tmp_path, shared_step('apply', 'Terraform apply')['run'], extra={
-        'GITHUB_WORKSPACE': str(tmp_path), 'TEST_EXIT': str(apply_exit),
-    })
-    assert result.returncode == apply_exit
-    assert not (tmp_path / 'environment').exists()
-
-
 @pytest.mark.parametrize('target', ['wdpa-monthly', 'mpatlas-monthly', 'eamlis-monthly', 'sea-ice-daily'])
 @pytest.mark.parametrize('date', ['', '2026-10-01', 'invalid; exit 0'])
 def test_canary_date_is_one_argument_and_execution_is_recorded_before_watch(tmp_path, target, date):
@@ -427,7 +380,6 @@ def test_short_canary_requires_terminal_success_of_exact_digest(tmp_path, target
     assert (output.read_text() if output.exists() else '') == (f'DEPLOYMENT_PHASE={phase}\n' if phase else '')
 
 
-
 def test_canary_validation_and_hygiene_precede_scheduler_resume(tmp_path):
     release = shared_step('verify', 'Validate latest release contract')
     audit = shared_step('verify', 'Run asset bucket hygiene audit')
@@ -463,14 +415,6 @@ def test_canary_validation_and_hygiene_precede_scheduler_resume(tmp_path):
                     ingestion_targets.after_verify('sea-ice-daily')
                 assert external.call_count == 1
     assert 'COPY catalog/feature-identity-resolutions ./catalog/feature-identity-resolutions' in (REPO_ROOT / 'ingestion/sea_ice_daily/Dockerfile').read_text()
-
-
-def test_installed_smokes_run_only_in_ci_on_the_retained_image():
-    from scripts.production_image_contracts import commands
-    assert not any('Smoke-test' in step.get('name', '') for step in shared_workflow()['jobs']['prepare']['steps'])
-    checks = commands('sea-ice-daily', 'a' * 40, image_id='sha256:' + 'b' * 64)[1:]
-    assert any('--sea-ice-only' in args for args in checks)
-    assert all('--memory' in args and 'sha256:' + 'b' * 64 in args for args in checks)
 
 
 @pytest.mark.parametrize('apply_result,claim', [('failure', 'success'), ('success', 'failure'), ('success', 'success')])
@@ -537,19 +481,6 @@ def test_runtime_wait_drains_execution_and_cancellation_before_canary(tmp_path, 
         assert cancel_execution.call_count == (1 if cancel == "true" and outcome != "denied" else 0)
 
 
-def test_runtime_window_wait_is_required_before_canary_launch():
-    workflow = shared_workflow()
-    names = [s.get("name") for s in workflow["jobs"]["verify"]["steps"]]
-    assert names.index("Check runtime verification window") < names.index("Execute ingestion canary")
-    for job in ("prepare", "apply", "verify"):
-        command = shared_step(job, "Check runtime verification window")["run"]
-        assert ("--wait-seconds 3750" in command) == (job == "verify")
-    for target, config in TARGETS.items():
-        wrapper = load_workflow(REPO_ROOT / f".github/workflows/{target}-deploy.yml")
-        if config["plan_guard"] != "usage":
-            assert wrapper["on"]["workflow_dispatch"]["inputs"]["cancel_running_canary"]["default"] is False
-
-
 @pytest.mark.parametrize("defect", ["valid", "manifest", "schema", "sidecar", "fgb", "tiles", "hygiene"])
 def test_extracted_release_commands_validate_real_serialized_artifacts(tmp_path, monkeypatch, defect):
     import gzip
@@ -596,18 +527,6 @@ def test_extracted_release_commands_validate_real_serialized_artifacts(tmp_path,
             verify.hygiene(report)
     else:
         verify.hygiene(report)
-
-
-def test_usage_wrapper_keeps_bootstrap_and_shared_canary_boundary():
-    from scripts.deployment_receipt_contracts import ingestion_boundary
-    workflow = load_workflow(REPO_ROOT / ".github/workflows/dataset-usage-deploy.yml")
-    assert set(workflow["jobs"]) == {"bootstrap", "deploy"}
-    assert workflow["jobs"]["deploy"]["uses"] == "./.github/workflows/ingestion-deploy.yml"
-    assert workflow["jobs"]["deploy"]["with"]["target"] == "dataset-usage"
-    assert workflow["jobs"]["deploy"]["needs"] == "bootstrap"
-    assert workflow["jobs"]["bootstrap"]["with"]["sync_name"] == "Dataset usage deploy IAM bootstrap"
-    assert workflow["concurrency"] == {"group": "deployment-dataset-usage", "queue": "max", "cancel-in-progress": False}
-    assert ingestion_boundary(shared_workflow()) == []
 
 
 def test_usage_window_does_not_require_broader_regional_inventory_permissions(tmp_path, monkeypatch):

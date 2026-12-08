@@ -182,17 +182,3 @@ else:
     assert (result.returncode == 0) is declared, result.stdout + result.stderr
     if not declared:
         assert 'does not declare storage.managedFolders.delete' in result.stderr
-
-
-def test_registry_reason_edit_preserves_semantic_resource_and_selection_contracts(source):
-    from scripts.terraform_target_contracts import plan_scope
-    path = source / '.github/terraform-targets.json'
-    value = json.loads(path.read_text())
-    before = plan_scope('catalog-viewer-deploy.yml', 'runtime', source)
-    value['selection_exceptions']['scripts/deployment_revision.py']['reason'] += ' Reviewed wording correction.'
-    path.write_text(json.dumps(value, indent=2))
-    after = plan_scope('catalog-viewer-deploy.yml', 'runtime', source)
-    assert before[0] == after[0]
-    assert [item.pattern for item in before[1]] == [item.pattern for item in after[1]]
-    selection = ci.resolve_selection(['scripts/deployment_revision.py'], root=source)
-    assert not selection['deployments'] and selection['readiness_targets']

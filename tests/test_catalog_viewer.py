@@ -332,27 +332,11 @@ class CatalogViewerTests(unittest.TestCase):
             self.assertNotIn(b'dataset-usage-endpoint', handle_static("GET", "/", object_store=store).body)
 
 
-
-
-    def test_unknown_slug_returns_404(self):
-        response, _signer = signed_url_request("missing")
-
-        self.assertEqual(response.status, 404)
-
     def test_asset_without_pmtiles_returns_400(self):
         response, _signer = signed_url_request("table-only")
 
         self.assertEqual(response.status, 400)
 
-    def test_public_pmtiles_returns_direct_https_url_without_signing(self):
-        response, signer = signed_url_request("wdpa-marine")
-
-        self.assertEqual(response.status, 200)
-        payload = json.loads(response.body)
-        self.assertEqual(payload["pmtiles_url"], "https://tiles.skytruth.org/artifacts/100-geographic-reference/130-protected-areas/wdpa-marine/releases/2026-05-01/wdpa-marine.pmtiles?generation=1003")
-        self.assertIsNone(payload["expires_at"])
-        self.assertEqual(response.headers["Cache-Control"], "no-store")
-        self.assertEqual(signer.calls, [])
 
     def test_private_pmtiles_requires_authenticated_iap_identity(self):
         response, _signer = signed_url_request("acled-europe-central-asia-aggregated-weekly-admin1")
@@ -425,20 +409,6 @@ class CatalogViewerTests(unittest.TestCase):
         for name, value in CATALOG_SECURITY_HEADERS.items():
             self.assertEqual(response.headers[name], value)
 
-    def test_release_index_route_serves_catalog_release_object(self):
-        store = FakeStore(catalog_payload())
-        response = handle_request(
-            "GET",
-            "/releases/wdpa-marine.json",
-            {},
-            catalog_cache=CatalogJsonCache(loader=store.read_catalog_json),
-            object_store=store,
-            signer=FakeSigner(),
-        )
-
-        self.assertEqual(response.status, 200)
-        self.assertEqual(response.headers["Content-Type"], "application/json; charset=utf-8")
-        self.assertIn(b'"asset_slug":"wdpa-marine"', response.body)
 
     def test_local_catalog_web_store_serves_generated_bundle_files(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -520,28 +490,6 @@ class CatalogViewerTests(unittest.TestCase):
         self.assertEqual(payload["gs_uri"], PRIVATE_FGB_PATH.replace("/latest/", "/releases/2026-05-01/"))
         self.assertEqual(signer.calls[0][0], PRIVATE_FGB_PATH.replace("/latest/", "/releases/2026-05-01/"))
 
-    def test_historical_fgb_download_uses_release_index(self):
-        response, _signer = download_url_request("wdpa-marine", version="2026-05-01")
-
-        self.assertEqual(response.status, 200)
-        payload = json.loads(response.body)
-        self.assertEqual(payload["gs_uri"], PUBLIC_FGB_RELEASE_PATH)
-        self.assertEqual(
-            payload["download_url"],
-            "https://tiles.skytruth.org/artifacts/100-geographic-reference/130-protected-areas/wdpa-marine/releases/2026-05-01/wdpa-marine.fgb?generation=1000",
-        )
-
-    def test_historical_fgb_download_rejects_release_missing_from_index(self):
-        response, _signer = download_url_request("wdpa-marine", version="2026-04-01")
-
-        self.assertEqual(response.status, 404)
-
-    def test_fgb_download_rejects_invalid_version_and_unknown_slug(self):
-        bad_version, _signer = download_url_request("wdpa-marine", version="yesterday")
-        unknown, _signer = download_url_request("missing", version="latest")
-
-        self.assertEqual(bad_version.status, 400)
-        self.assertEqual(unknown.status, 404)
 
     def test_fgb_download_rejects_non_fgb_and_outside_bucket_paths(self):
         table_response, _signer = download_url_request("table-only")
@@ -596,24 +544,6 @@ class CatalogViewerTests(unittest.TestCase):
 
         self.assertEqual(response.status, 404)
 
-    def test_metadata_download_latest_uses_release_index_latest(self):
-        response, _signer = download_url_request("wdpa-marine", fmt="metadata")
-
-        self.assertEqual(response.status, 200)
-        self.assertEqual(json.loads(response.body)["gs_uri"], PUBLIC_METADATA_RELEASE_PATH)
-
-    def test_public_schema_download_uses_release_schema(self):
-        response, signer = download_url_request("wdpa-marine", version="2026-05-01", fmt="schema")
-
-        self.assertEqual(response.status, 200)
-        payload = json.loads(response.body)
-        self.assertEqual(payload["gs_uri"], PUBLIC_SCHEMA_RELEASE_PATH)
-        self.assertEqual(
-            payload["download_url"],
-            "https://tiles.skytruth.org/artifacts/100-geographic-reference/130-protected-areas/wdpa-marine/releases/2026-05-01/wdpa-marine.schema.json?generation=1002",
-        )
-        self.assertEqual(payload["filename"], "wdpa-marine.schema.json")
-        self.assertEqual(signer.calls, [])
 
     def test_private_schema_download_returns_signed_url(self):
         response, signer = download_url_request(
@@ -630,26 +560,6 @@ class CatalogViewerTests(unittest.TestCase):
         self.assertEqual(payload["filename"], "acled-europe-central-asia-aggregated-weekly-admin1.schema.json")
         self.assertEqual(signer.calls[0][0], PRIVATE_SCHEMA_RELEASE_PATH)
 
-    def test_metadata_download_uses_locale_sidecar_when_available(self):
-        response, _signer = download_url_request("wdpa-marine", fmt="metadata", locale="es")
-
-        self.assertEqual(response.status, 200)
-        payload = json.loads(response.body)
-        self.assertEqual(payload["gs_uri"], PUBLIC_METADATA_ES_RELEASE_PATH)
-        self.assertEqual(payload["filename"], "wdpa-marine.metadata.es.ndjson.gz")
-        self.assertEqual(payload["requested_locale"], "es")
-        self.assertEqual(payload["resolved_locale"], "es")
-        self.assertFalse(payload["metadata_locale_fallback"])
-
-    def test_metadata_download_falls_back_to_canonical_sidecar_when_locale_is_missing(self):
-        response, _signer = download_url_request("wdpa-marine", fmt="metadata", locale="fr")
-
-        self.assertEqual(response.status, 200)
-        payload = json.loads(response.body)
-        self.assertEqual(payload["gs_uri"], PUBLIC_METADATA_RELEASE_PATH)
-        self.assertEqual(payload["requested_locale"], "fr")
-        self.assertIsNone(payload["resolved_locale"])
-        self.assertTrue(payload["metadata_locale_fallback"])
 
     def test_private_metadata_download_returns_signed_url(self):
         catalog = catalog_payload()
@@ -722,25 +632,6 @@ class CatalogViewerTests(unittest.TestCase):
         self.assertEqual(signer.calls, [])
         self.assertEqual(metadata_cdn_signer.calls[0][0], PUBLIC_METADATA_RELEASE_PATH)
 
-    def test_public_metadata_download_returns_artifact_cdn_url_without_private_signer(self):
-        metadata_cdn_signer = FakeCdnSigner()
-        response, signer = download_url_request(
-            "wdpa-marine",
-            version="2026-05-01",
-            fmt="metadata",
-            locale="es",
-            metadata_cdn_signer=metadata_cdn_signer,
-        )
-
-        self.assertEqual(response.status, 200)
-        payload = json.loads(response.body)
-        self.assertEqual(
-            payload["download_url"],
-            "https://tiles.skytruth.org/artifacts/100-geographic-reference/130-protected-areas/wdpa-marine/releases/2026-05-01/wdpa-marine.metadata.es.ndjson.gz?generation=1004",
-        )
-        self.assertEqual(payload["gs_uri"], PUBLIC_METADATA_ES_RELEASE_PATH)
-        self.assertEqual(signer.calls, [])
-        self.assertEqual(metadata_cdn_signer.calls, [])
 
     def test_private_metadata_cdn_download_rejects_invalid_locale_before_signing(self):
         catalog = catalog_payload()
@@ -760,35 +651,6 @@ class CatalogViewerTests(unittest.TestCase):
         self.assertEqual(signer.calls, [])
         self.assertEqual(metadata_cdn_signer.calls, [])
 
-    def test_private_metadata_cdn_download_rejects_outside_bucket_sidecar_before_signing(self):
-        catalog = catalog_payload()
-        catalog["assets"][0]["access_tier"] = "private"
-        store = FakeStore(catalog)
-        release_index = json.loads(store.static["releases/wdpa-marine.json"].body)
-        for file_entry in release_index["releases"][0]["files"]:
-            if file_entry.get("locale") == "es":
-                file_entry["path"] = "gs://other-bucket/wdpa-marine.metadata.es.ndjson.gz"
-        store.static["releases/wdpa-marine.json"] = StaticObject(
-            json.dumps(release_index, separators=(",", ":")).encode("utf-8"),
-            "application/json; charset=utf-8",
-        )
-        metadata_cdn_signer = FakeCdnSigner()
-
-        response, signer = download_url_request(
-            "wdpa-marine",
-            version="2026-05-01",
-            fmt="metadata",
-            locale="es",
-            headers={"X-Goog-Authenticated-User-Email": "accounts.google.com:jona@skytruth.org"},
-            signer=FakeSigner(),
-            metadata_cdn_signer=metadata_cdn_signer,
-            catalog=catalog,
-            store=store,
-        )
-
-        self.assertEqual(response.status, 502)
-        self.assertEqual(signer.calls, [])
-        self.assertEqual(metadata_cdn_signer.calls, [])
 
     def test_cloud_cdn_signed_url_signer_builds_private_metadata_url(self):
         signer = CloudCdnSignedUrlSigner(

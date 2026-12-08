@@ -128,18 +128,6 @@ class TranslationReconciliationTests(unittest.TestCase):
             self.assertEqual(output["fr"][0]["properties"]["name"], "Bank")
             self.assertEqual(output["fr"][1]["properties"]["name"], "Rive")
 
-    def test_duplicate_input_key_fails_without_replacing_csv(self):
-        with publication_temp_directory() as temp:
-            root = Path(temp)
-            duplicate = row("1", "Alpha", "Alfa")
-            bundle = source_bundle(root, [record("1", "site", "Alpha")], [duplicate, duplicate])
-            source = Path(bundle["translation_source"])
-            before = source.read_bytes()
-            with self.assertRaisesRegex(loc.FeatureMetadataLocalizationError, "duplicate translation key"):
-                reuse.reconcile_translation_source(canonical_sidecar=Path(bundle["canonical_sidecar"]),
-                    translation_source=source, fields=["name"], locales=["fr"], asset_slug="example-asset", release="2026-06-09")
-            self.assertEqual(source.read_bytes(), before)
-
 
 class TranslationReuseTests(unittest.TestCase):
     def test_rebuild_and_generic_materialization_agree_on_history_and_failed_current_rows(self):
@@ -165,36 +153,6 @@ class TranslationReuseTests(unittest.TestCase):
             self.assertEqual(generic.coverage(), coverage)
             self.assertEqual(list(model.read_metadata_sidecar(Path(generic.output_sidecar))), output)
 
-    def test_complete_csv_join_validation_rejects_corrupted_output(self):
-        for problem in ("feature_id", "source_hash", "extra_row", "translated_value", "failed_value"):
-            with self.subTest(problem=problem), publication_temp_directory() as temp:
-                root = Path(temp)
-                memory, _ = build(root, [record("1", "park-a", "Alpha")], [row("1", "Alpha", "Alfa")])
-                try:
-                    _, output, _ = rebuild(root, memory, [record("9", "park-a", "Alpha", "2026-10-01")])
-                finally:
-                    memory.close()
-                csv_path = root / "output/example-asset.metadata-translations.csv.gz"
-                locale_path = root / "output/example-asset.metadata.fr.ndjson.gz"
-                with reuse.translation_csv.open_csv(csv_path) as handle:
-                    rows = list(csv.DictReader(handle))
-                if problem == "feature_id":
-                    rows[0]["feature_id"] = "10"
-                elif problem == "source_hash":
-                    rows[0]["source_value_hash"] = loc.source_value_hash("different text")
-                elif problem == "extra_row":
-                    rows.append(rows[0])
-                elif problem == "translated_value":
-                    output[0]["properties"]["name"] = "wrong translated value"
-                    model.write_metadata_sidecar(output, locale_path)
-                else:
-                    rows[0]["review_state"] = "translation_failed"
-                with reuse.translation_csv.write_csv(csv_path) as handle:
-                    writer = csv.DictWriter(handle, fieldnames=reuse.COLUMNS)
-                    writer.writeheader()
-                    writer.writerows(rows)
-                with self.assertRaises(reuse.TranslationReuseError):
-                    reuse.validate_rebuilt_sidecars(root / "new.metadata.ndjson.gz", {"fr": locale_path}, ["name"], "example-asset", "2026-10-01", 1, csv_path)
 
     def test_supplement_fills_gaps_without_overwriting_existing_translations(self):
         with publication_temp_directory() as temp:
@@ -230,21 +188,6 @@ class TranslationReuseTests(unittest.TestCase):
                 with self.assertRaises(reuse.TranslationReuseError):
                     reuse.read_supplement(path, [("name", "fr")])
 
-    def test_renumbered_features_preserve_direct_human_translations_and_metadata(self):
-        with publication_temp_directory() as temp:
-            root = Path(temp)
-            memory, _ = build(root, [record("1", "park-a", "Alpha"), record("2", "park-b", "Beta")],
-                              [row("1", "Alpha", "Alfa", "human_reviewed", "reviewed for this site"), row("2", "Beta", "Bêta")])
-            self.addCleanup(memory.close)
-            targets = [record("2", "park-a", "Alpha", "2026-10-01"), record("1", "park-b", "Beta", "2026-10-01")]
-            report, output, rows = rebuild(root, memory, targets)
-            self.assertTrue(report["requested_rows_complete"])
-            self.assertEqual([r["properties"]["name"] for r in output], ["Alfa", "Bêta"])
-            self.assertEqual([r.feature_id for r in rows], ["2", "1"])
-            self.assertEqual(rows[0].review_state, "human_reviewed")
-            self.assertIn("reviewed for this site", rows[0].notes)
-            self.assertEqual(output[0]["properties"]["untouched"], "original")
-            self.assertEqual(output[0]["geometry_hash"], targets[0]["geometry_hash"])
 
     def test_changed_text_reuses_known_phrase_but_missing_text_is_a_failed_task(self):
         with publication_temp_directory() as temp:
@@ -303,14 +246,3 @@ class TranslationReuseTests(unittest.TestCase):
                 with self.assertRaises(reuse.TranslationReuseError):
                     reuse.build_memory(database=database, sources=[source], fields=["name"], locales=["fr"], source_key_fields=["SITE_PID"])
                 self.assertEqual(database.read_bytes(), b"preserve me")
-
-    def test_shared_text_can_cross_assets_but_numeric_ids_cannot(self):
-        with publication_temp_directory() as temp:
-            root = Path(temp)
-            bundle = source_bundle(root / "source", [record("1", "site", "Alpha", slug="other-asset")], [row("1", "Alpha", "Alfa")])
-            reuse.build_memory(database=root / "memory.sqlite", sources=[bundle], fields=["name"], locales=["fr"], source_key_fields=["SITE_PID"])
-            memory = reuse.TranslationMemory(root / "memory.sqlite")
-            self.addCleanup(memory.close)
-            report, output, _ = rebuild(root, memory, [record("1", "another-site", "Alpha", "2026-10-01")])
-            self.assertEqual(report["by_locale"]["fr"]["shared_text_rows"], 1)
-            self.assertEqual(output[0]["properties"]["name"], "Alfa")

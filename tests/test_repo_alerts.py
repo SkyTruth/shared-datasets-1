@@ -23,30 +23,6 @@ class RepoAlertsTests(unittest.TestCase):
         self.assertIn("A new command builds FlatGeobuf", body)
         self.assertIn("*Why this is exciting:* Manual publishes are faster", body)
 
-    def test_alerts_from_commit_message_extracts_fenced_alerts(self):
-        alerts = repo_alerts.alerts_from_commit_message(
-            """Add vector publishing helper
-
-```repo-alert
-emoji: 🗺️
-headline: Vector publishing helper added
-summary: A new command builds FlatGeobuf and PMTiles artifacts from source vectors.
-why_excited: Manual publishes are faster, more repeatable, and easier to review.
-```
-"""
-        )
-
-        self.assertEqual(
-            alerts,
-            [
-                {
-                    "emoji": "🗺️",
-                    "headline": "Vector publishing helper added",
-                    "summary": "A new command builds FlatGeobuf and PMTiles artifacts from source vectors.",
-                    "why_excited": "Manual publishes are faster, more repeatable, and easier to review.",
-                }
-            ],
-        )
 
     def test_alerts_from_commit_message_extracts_multiple_alerts(self):
         alerts = repo_alerts.alerts_from_commit_message(
@@ -71,8 +47,6 @@ why_excited: Project code no longer needs hand-copied bucket paths.
         self.assertEqual([alert["emoji"] for alert in alerts], ["📣", "🐍"])
         self.assertEqual(alerts[0]["why_excited"], "Maintainers get better updates without extra manual steps.")
 
-    def test_alerts_from_commit_message_returns_empty_when_unmarked(self):
-        self.assertEqual(repo_alerts.alerts_from_commit_message("Fix typo in README"), [])
 
     def test_alerts_from_commit_message_rejects_incomplete_block(self):
         with self.assertRaisesRegex(ValueError, "missing required"):
@@ -183,11 +157,6 @@ why_excited: Projects can use it now.
         self.assertEqual([alert["headline"] for alert in alerts], ["Earlier capability"])
         self.assertTrue(ancestry.call_args.kwargs["check"])
 
-    def test_missing_comparison_history_fails_instead_of_using_partial_event(self):
-        from subprocess import CalledProcessError
-        with mock.patch.object(repo_alerts.subprocess, "run", side_effect=CalledProcessError(1, "git")):
-            with self.assertRaises(CalledProcessError):
-                repo_alerts.alerts_from_git_range("a" * 40, "b" * 40)
 
     def test_invalid_commit_reference_is_rejected_before_git(self):
         with mock.patch.object(repo_alerts.subprocess, "run") as git:

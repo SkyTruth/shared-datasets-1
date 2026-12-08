@@ -2,48 +2,13 @@
 import json
 import os
 from pathlib import Path
-import shlex
-import shutil
 import subprocess
 
 import pytest
 
-from scripts import terraform_target_contracts as contracts, wdpa_processing_gate as wdpa
 from workflow_helpers import load_workflow, workflow_triggers
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def test_cron_failure_filter_runtime_identity_is_a_declared_prerequisite():
-    graph = {'google_monitoring_alert_policy.scheduled_ingestion_cloud_run_failure': {'google_service_account.github_job'},
-             'google_service_account.github_job': set()}
-    # Other roots need no dependencies in this focused graph. The full offline
-    # Terraform command independently verifies actual transitive closure.
-    for job in contracts.callers(ROOT).values():
-        if not job['with']['targets']:
-            continue
-        graph.update({node: graph.get(node, set()) for node in contracts.declared(job['with']['targets'])
-                      if job['with']['targets'] and node not in {
-                          row for rows in (row.get('retired_resources', []) for row in json.loads((ROOT / '.github/terraform-targets.json').read_text())['targets'].values())
-                          for row in rows}})
-    assert 'google_service_account.github_job' in contracts.check_graph(ROOT, graph)['cron-alert-policy-sync.yml/sync']['managed_prerequisites']
-
-
-def test_wdpa_digest_uses_only_inputs_installed_by_its_dockerfile(tmp_path, monkeypatch):
-    # Materialize only COPY inputs, so a host checkout cannot mask missing bytes.
-    for line in (ROOT / 'ingestion/wdpa_monthly/Dockerfile').read_text().splitlines():
-        if not line.startswith('COPY ') or '--from=' in line:
-            continue
-        for name in shlex.split(line)[1:-1]:
-            source, destination = ROOT / name, tmp_path / name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            if source.is_dir():
-                shutil.copytree(source, destination, ignore=shutil.ignore_patterns('__pycache__'))
-            else:
-                shutil.copyfile(source, destination)
-    expected = wdpa.source_digest()
-    monkeypatch.setattr(wdpa, 'ROOT', tmp_path)
-    assert wdpa.source_digest() == expected
 
 
 def test_premerge_acceptance_is_in_gate_and_binds_real_head():

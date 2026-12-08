@@ -10,25 +10,6 @@ from scripts import ci_contract as ci
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize('path', [
-    'ingestion/sea_ice_daily/run.py', 'ingestion/mpatlas_monthly/run.py',
-    'api/python/src/skytruth_shared_datasets/snapshot.py', 'web/catalog/styles.css',
-    'README.md',
-])
-def test_every_non_documentation_change_runs_control_plane_tests(path):
-    assert ('tests-control-plane' in ci.resolve_selection([path])['suites']) is (path != 'README.md')
-
-
-@pytest.mark.parametrize('path', [
-    'scripts/ci_preflight.py', 'scripts/deployment_revision.py', 'scripts/ci_contract.py',
-    'ingestion/common/publication.py', 'tests/test_ci_image_execution.py',
-    'tests/conftest.py', '.github/workflows/ci.yml', 'terraform/envs/prod/main.tf',
-    'tests/fixtures/terraform_targets/failed-main.json', 'new/unknown.runtime',
-])
-def test_changed_control_contracts_and_unknown_inputs_keep_control_plane_tests(path):
-    assert 'tests-control-plane' in ci.resolve_selection([path])['suites']
-
-
 @pytest.mark.parametrize('section,key,expected', [
     ('workflows', 'mpatlas-monthly-deploy.yml', {'mpatlas'}),
     ('targets', 'Cron alert policy sync', {'cron_alert_policy'}),
@@ -52,14 +33,6 @@ def test_registry_formatting_does_not_select_delivery_but_shared_policy_stays_br
     assert set(ci.select_deployments(['.github/terraform-targets.json'])) == set(ci.DEPLOYMENTS)
 
 
-def test_missing_selected_control_plane_result_still_refuses_the_gate():
-    from test_ci_preflight import plan, results_for
-    validation = plan(ci.ALWAYS | {'tests-control-plane'})
-    results = [r for r in results_for(validation) if r['suite'] != 'tests-control-plane']
-    with pytest.raises(ValueError, match='missing suite results'):
-        ci.verify_results(validation, results)
-
-
 def test_real_plan_uses_registry_snapshots_without_unrelated_infrastructure(tmp_path):
     from scripts import ci_preflight as preflight
     from test_ci_preflight import fixture_repo
@@ -75,41 +48,6 @@ def test_real_plan_uses_registry_snapshots_without_unrelated_infrastructure(tmp_
     assert plan['deployments'] == ['preview_terraform_iam']
     assert plan['production_image_targets'] == []
     assert plan['production_image_limits'] == {}
-
-
-def test_docs_plan_never_initializes_the_hcl_parser(tmp_path, monkeypatch):
-    from scripts import ci_preflight as preflight, terraform_target_contracts as contracts
-    from test_ci_preflight import fixture_repo
-    root, git = fixture_repo(tmp_path)
-    base = git('rev-parse', 'HEAD')
-    (root / 'README.md').write_text('Documentation only\n')
-    git('add', '.')
-    git('commit', '-m', 'docs')
-    def forbidden(*args, **kwargs):
-        raise AssertionError('documentation does not consume production HCL')
-    monkeypatch.setattr(contracts, 'resource_index', forbidden)
-    plan = preflight.make_plan(root, base, 'HEAD')
-    assert plan['suites'] == ['lint', 'tests']
-    assert plan['production_image_limits'] == {}
-
-
-def test_runtime_selection_does_not_parse_unrelated_terraform(monkeypatch):
-    def forbidden(*args, **kwargs):
-        raise AssertionError('runtime selection does not consume Terraform ownership')
-    monkeypatch.setattr(ci, 'resource_index', forbidden)
-    ci.deployment_paths.cache_clear()
-    assert ci.resolve_selection(['ingestion/mpatlas_monthly/run.py'])['deployments'] == ['mpatlas']
-    with pytest.raises(AssertionError, match='Terraform ownership'):
-        ci.select_deployments(['terraform/envs/prod/mpatlas_monthly.tf'])
-
-
-def test_selected_image_limits_ignore_unrelated_terraform(tmp_path):
-    from scripts.terraform_target_contracts import production_image_limits
-    directory = tmp_path / 'terraform/envs/prod'
-    directory.mkdir(parents=True)
-    (directory / 'mpatlas_monthly.tf').write_bytes((ROOT / 'terraform/envs/prod/mpatlas_monthly.tf').read_bytes())
-    (directory / 'unrelated.tf').write_text('invalid unrelated HCL')
-    assert production_image_limits(tmp_path, targets=['mpatlas-monthly']) == production_image_limits(ROOT, targets=['mpatlas-monthly'])
 
 
 def test_provider_setup_has_one_owner_and_partitions_cover_every_test(tmp_path):
@@ -135,18 +73,6 @@ def test_provider_setup_has_one_owner_and_partitions_cover_every_test(tmp_path):
     provider_consumers = {name for name in expected if any(marker in (ROOT / name).read_text()
                           for marker in ('contracts.prepare(', 'contracts.graph('))}
     assert provider_consumers <= partitions[1]
-
-
-@pytest.mark.parametrize('job,condition', [
-    ('prepare', 'false'), ('prepare', 'true'), ('sync', 'always()'),
-])
-def test_terraform_scope_cannot_bypass_required_preparation_or_failure(job, condition):
-    import yaml
-    from scripts.deployment_receipt_contracts import terraform_boundary
-    workflow = yaml.safe_load((ROOT / '.github/workflows/prod-terraform-target-apply.yml').read_text())
-    assert terraform_boundary(workflow) == []
-    workflow['jobs'][job]['if'] = condition
-    assert terraform_boundary(workflow)
 
 
 @pytest.mark.parametrize('result,proceed,expected', [

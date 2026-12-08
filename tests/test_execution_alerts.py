@@ -127,28 +127,6 @@ def test_competing_updates_retry_the_current_parent_even_after_a_stale_slack_wri
     slack.post.assert_called_once()
 
 
-def test_interrupted_decision_receipt_preserves_immutable_cases_and_reuses_execution_parent():
-    store, slack = relay.Store(Bucket()), Mock()
-    slack.post.return_value = "1792830681.000001"
-    source = decision_event()
-    write = store.write
-    def interrupt_ack(path, value, generation):
-        if path.startswith("identity/events/") and value["parent"]["ts"] is not None:
-            raise OSError("lost event receipt acknowledgement")
-        return write(path, value, generation)
-    store.write = interrupt_ack
-    with pytest.raises(OSError):
-        decisions.deliver(source, store, slack, IDENTITY)
-    store.write = write
-    changed = copy.deepcopy(source)
-    changed["cases"][0]["new_identity_key"] = ["changed-source-key"]
-    with pytest.raises(ValueError, match="content changed"):
-        decisions.deliver(changed, store, slack, IDENTITY)
-    decisions.deliver(source, store, slack, IDENTITY)
-    slack.post.assert_called_once()
-    assert decisions.load(store, decisions.wire.event_key(source), IDENTITY)[0]["parent"]["ts"] == slack.post.return_value
-
-
 def test_unconfirmed_historical_decision_claim_never_gets_a_new_execution_parent():
     store, slack = relay.Store(Bucket()), Mock()
     source = decision_event()

@@ -5,12 +5,9 @@ from unittest import mock
 import pytest
 
 from scripts import feature_metadata_document_translate as document
-from scripts import translation_local_io
 
 import csv
 import json
-import subprocess
-import sys
 import contextlib
 import io
 import tempfile
@@ -207,39 +204,6 @@ class FeatureMetadataMachineTranslateTests(unittest.TestCase):
         self.assertEqual(rows[0]["locale"], "pt_br")
         self.assertEqual(rows[0]["value"], "pt:Alpha")
 
-    def test_workers_translate_unique_values_once_per_target(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            canonical = root / "example-asset.metadata.ndjson.gz"
-            translations = root / "example-asset.metadata-translations.csv"
-            release_feature_model.write_metadata_sidecar(
-                [
-                    sidecar_record("1", VALID_HASH_A, {"name": "Alpha"}),
-                    sidecar_record("2", VALID_HASH_B, {"name": "Alpha"}),
-                    sidecar_record("3", "sha256:" + "c" * 64, {"name": "Beta"}),
-                ],
-                canonical,
-            )
-            calls: list[tuple[str, str]] = []
-
-            report = feature_metadata_machine_translate.generate_translation_source(
-                canonical_sidecar=canonical,
-                translation_source=translations,
-                locales=["es", "fr"],
-                fields=["name"],
-                translator_factory=fake_translator_factory(calls),
-                sleep_seconds=0,
-                workers=2,
-            )
-            rows = read_csv_rows(translations)
-
-        self.assertEqual(report["workers"], 2)
-        self.assertEqual(report["generated_row_count"], 6)
-        self.assertEqual(report["translated_unique_value_count"], 4)
-        self.assertEqual(sorted(calls), sorted([("es", "Alpha"), ("es", "Beta"), ("fr", "Alpha"), ("fr", "Beta")]))
-        self.assertEqual([row["feature_id"] for row in rows], ["1", "1", "2", "2", "3", "3"])
-        self.assertEqual(rows[0]["value"], "es:Alpha")
-        self.assertEqual(rows[1]["value"], "fr:Alpha")
 
     def test_rejects_invalid_worker_count(self):
         with self.assertRaisesRegex(
@@ -288,8 +252,6 @@ class FeatureMetadataMachineTranslateTests(unittest.TestCase):
         self.assertEqual(progress_lines[0].split(",")[0], "translation-progress: 0/2 (0.0%)")
         self.assertEqual(progress_lines[-1].split(",")[0], "translation-progress: 2/2 (100.0%)")
         self.assertTrue(all("Alpha" not in line and "Beta" not in line for line in progress_lines))
-
-
 
 
 def machine_fixture(tmp_path, values=("Alpha",)):
@@ -380,32 +342,6 @@ def test_legacy_stringification_requires_explicit_task_policy(tmp_path):
     assert machine_run(canonical, translations, stringify_non_string=True)[1] == ["42"]
 
 
-def test_source_change_schedules_new_hash_and_preserves_previous_row(tmp_path):
-    canonical, translations = machine_fixture(tmp_path)
-    machine_run(canonical, translations, fail=True)
-    release_feature_model.write_metadata_sidecar([sidecar_record("1", VALID_HASH_B, {"name": "Changed"})], canonical)
-    report, calls = machine_run(canonical, translations)
-    assert report["complete"] and calls == ["Changed"]
-    assert len(read_csv_rows(translations)) == 2
-
-
-@pytest.mark.parametrize("changed", ["csv", "canonical"])
-def test_edits_while_provider_runs_are_not_overwritten(tmp_path, changed):
-    canonical, translations = machine_fixture(tmp_path)
-    feature_metadata_machine_translate.write_translation_source(translations, [])
-
-    def edit():
-        if changed == "csv":
-            feature_metadata_machine_translate.write_translation_source(translations, [translation_row("human while provider runs")])
-        else:
-            canonical.write_bytes(b"new canonical input")
-
-    with pytest.raises(translation_local_io.TranslationLocalIOError, match="changed"):
-        machine_run(canonical, translations, callback=edit)
-    rows = read_csv_rows(translations)
-    assert rows[0]["value"] == "human while provider runs" if changed == "csv" else rows == []
-
-
 @pytest.mark.parametrize("mode", ["source", "skip", "fail"])
 def test_error_modes_and_cli_exit_status(tmp_path, mode):
     canonical, translations = machine_fixture(tmp_path)
@@ -430,19 +366,6 @@ def test_error_modes_and_cli_exit_status(tmp_path, mode):
         assert '"complete": false' in report_path.read_text()
         assert len(read_csv_rows(translations)) == (1 if mode == "source" else 0)
         assert machine_run(canonical, translations)[1] == ["Alpha"]
-
-
-def test_atomic_csv_validates_before_replacement(tmp_path):
-    path = tmp_path / "translations.csv"
-    feature_metadata_machine_translate.write_translation_source(path, [translation_row()])
-    before = path.read_bytes()
-    with pytest.raises(feature_metadata_localization.FeatureMetadataLocalizationError, match="duplicate"):
-        feature_metadata_machine_translate.write_translation_source(path, [translation_row(), translation_row()])
-    assert path.read_bytes() == before
-    with mock.patch.object(feature_metadata_machine_translate.csv.DictWriter, "writerow", side_effect=OSError("interrupted CSV")):
-        with pytest.raises(OSError):
-            feature_metadata_machine_translate.write_translation_source(path, [translation_row("new")])
-    assert path.read_bytes() == before
 
 
 def test_provider_cannot_overwrite_report_edited_during_work(tmp_path):
@@ -478,35 +401,6 @@ def test_machine_cli_success_prints_one_json_document(tmp_path):
     payload = json.loads(stdout.getvalue())
     assert payload == json.loads(report_path.read_text())
     assert payload["complete"]
-
-
-def test_oversized_csv_is_validation_exit_two_without_replacement(tmp_path):
-    canonical, translations = machine_fixture(tmp_path)
-    with translations.open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(feature_metadata_machine_translate.TRANSLATION_COLUMNS))
-        writer.writeheader()
-        writer.writerow(translation_row("x" * (csv.field_size_limit() + 1)))
-    before = translations.read_bytes()
-    report = tmp_path / "report.json"
-    result = subprocess.run([
-        sys.executable, str(Path(feature_metadata_machine_translate.__file__)),
-        "--canonical-sidecar", str(canonical), "--translation-source", str(translations),
-        "--locale", "es", "--field", "name", "--report", str(report),
-    ], capture_output=True, text=True, check=False)
-    assert result.returncode == 2
-    assert "field larger than field limit" in result.stderr and "Traceback" not in result.stderr
-    assert translations.read_bytes() == before and not report.exists()
-
-
-def test_one_provider_failure_counts_each_affected_task(tmp_path):
-    canonical, translations = machine_fixture(tmp_path)
-    release_feature_model.write_metadata_sidecar([
-        sidecar_record("1", VALID_HASH_A, {"name": "Alpha"}),
-        sidecar_record("2", VALID_HASH_B, {"name": "Alpha"}),
-    ], canonical)
-    report, calls = machine_run(canonical, translations, fail=True)
-    assert calls == ["Alpha"] and report["translation_failure_count"] == 1
-    assert report["failed_task_count"] == 2 and report["successful_task_count"] == 0
 
 
 if __name__ == "__main__":

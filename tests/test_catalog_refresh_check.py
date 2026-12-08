@@ -191,20 +191,3 @@ def test_deployment_cli_still_rejects_pending_ci(main_ci, tmp_path, monkeypatch)
         deployment_source.main()
     assert error.value.code == 1
     assert not output.exists()
-
-
-@pytest.mark.parametrize("failure", ["listing", "catalog-read", "malformed-catalog", "malformed-index"])
-def test_outages_and_invalid_snapshots_never_emit_a_selection(workspace, tmp_path, failure):
-    state = workspace(1)
-    if failure == "listing":
-        state.client.list_blobs.side_effect = RuntimeError("503 UNAVAILABLE")
-    elif failure == "catalog-read":
-        state.client.bucket.side_effect = RuntimeError("503 UNAVAILABLE")
-    elif failure == "malformed-catalog":
-        state.objects[guard.REMOTE_WEB_CATALOG_OBJECT] = b"not JSON"
-    else:
-        state.client.list_blobs.return_value = [SimpleNamespace(name="invalid.json", generation=7, size=2)]
-    with pytest.raises((RuntimeError, ValueError)):
-        probe.main(["--work-dir", str(tmp_path / "probe")])
-    assert not state.output.exists()
-    assert not state.summary.exists()

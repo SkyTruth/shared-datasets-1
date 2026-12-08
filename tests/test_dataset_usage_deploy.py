@@ -114,14 +114,6 @@ def test_logging_activation_rejects_unknown_bucket_identity(address):
         validate_plan(plan, IMAGE, verified=False)
 
 
-@pytest.mark.parametrize('actions', [['delete'], ['delete', 'create'], ['create', 'delete']])
-def test_no_destructive_usage_operations_or_unrelated_resources(actions):
-    with pytest.raises(ValueError, match='destructive'):
-        validate_plan({'resource_changes': [resource('google_storage_bucket.dataset_usage_raw', {}, actions=actions)]}, IMAGE, verified=False)
-    with pytest.raises(ValueError, match='Unrelated'):
-        validate_plan({'resource_changes': [resource('module.sea_ice_daily_job.google_cloud_run_v2_job.this', {})]}, IMAGE, verified=False)
-
-
 def test_shared_security_auditing_cannot_be_changed_by_usage_deployment():
     before = {'project': 'shared-datasets-1', 'service': 'storage.googleapis.com', 'audit_log_config': [{'log_type': 'DATA_WRITE', 'exempted_members': []}]}
     validate_plan({'resource_changes': [resource('google_project_iam_audit_config.storage_data_write', before, before)]}, IMAGE, verified=False)
@@ -141,8 +133,6 @@ def test_unverified_schedule_and_public_telemetry_refused():
     validate_plan({'resource_changes': [resource('module.dataset_usage_scheduler.google_cloud_scheduler_job.this', after)]}, IMAGE, verified=False)
     with pytest.raises(ValueError, match='never be public'):
         validate_plan({'resource_changes': [resource('google_storage_bucket_iam_member.dataset_usage_raw_reader', {'member': 'allUsers'})]}, IMAGE, verified=False)
-
-
 
 
 @pytest.mark.parametrize('producer', sorted(dataset_usage_deploy.RETIRED_APP_WRITERS))

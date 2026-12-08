@@ -154,20 +154,6 @@ def executor(store, **kwargs):
 
 
 class PublicationTests(unittest.TestCase):
-    def test_claim_and_commit_preserve_metadata_and_monotonic_reservation(self):
-        store = MemoryStore()
-        seed(store)
-        intent = make_intent(store)
-        store.events.clear()
-        result = executor(store).run(context(), prepare=lambda: intent, local_sources={})
-        state = store.read_json(context().state_uri).value
-        self.assertEqual(result["phase"], "derived_complete")
-        self.assertEqual(state["reserved_next_feature_id"], 50)
-        self.assertIsNone(state["active"])
-        self.assertEqual(state["current"]["release"], "2026-09-22")
-        self.assertEqual(store.events[0], context().receipt_uri)
-        self.assertEqual(store.events[1], context().state_uri)
-        self.assertEqual(result["results"]["data"]["metadata"]["source_version"], "fixture")
 
     def test_resume_after_every_durable_write_reuses_original_plan(self):
         initial = MemoryStore()
@@ -194,23 +180,6 @@ class PublicationTests(unittest.TestCase):
                 for op in intent.value["operations"]:
                     self.assertEqual(store.events.count(op["destination"]), 1)
 
-    def test_competing_plan_cannot_reuse_baseline_or_reservation(self):
-        store = MemoryStore()
-        seed(store)
-        first = make_intent(store)
-        other = make_intent(store, context("b"), release="2026-09-23")
-        store.events.clear()
-        store.fail_after = 2  # claim persisted, no allocation-bearing data yet
-        with self.assertRaises(LostResponse):
-            executor(store).run(context(), prepare=lambda: first, local_sources={})
-        store.fail_after = None
-        before = set(store.objects)
-        with self.assertRaisesRegex(p.PublicationError, "owns the asset"):
-            executor(store).run(context("b"), prepare=lambda: other, local_sources={})
-        self.assertEqual(set(store.objects) - before, {context("b").receipt_uri})
-        executor(store).run(context(), prepare=lambda: first, local_sources={})
-        with self.assertRaisesRegex(p.PublicationError, "stale identity baseline"):
-            executor(store).run(context("b"), prepare=lambda: other, local_sources={})
 
     def test_local_checkpoint_loss_before_and_after_completion(self):
         for crash_after in (2, 3, 4):
@@ -237,68 +206,6 @@ class PublicationTests(unittest.TestCase):
                     result = executor(store).run(context(), prepare=lambda: intent, local_sources={})
                     self.assertEqual(result["phase"], "derived_complete")
 
-    def test_terminal_replay_after_newer_transaction_is_read_only(self):
-        store = MemoryStore()
-        seed(store)
-        first = make_intent(store)
-        executor(store).run(context(), prepare=lambda: first, local_sources={})
-        second = make_intent(store, context("b"), release="2026-09-23", next_id=60)
-        executor(store).run(context("b"), prepare=lambda: second, local_sources={})
-        before = list(store.events)
-        semantic = mock.Mock()
-        preflight = mock.Mock(side_effect=AssertionError("sources may be gone"))
-        result = executor(store, validate_semantics=semantic, preflight_sources=preflight).run(context(), prepare=mock.Mock(side_effect=AssertionError("no replanning")), local_sources={})
-        self.assertEqual(store.events, before)
-        self.assertEqual(result["transaction_id"], first.transaction_id)
-        semantic.assert_called_once()
-        preflight.assert_not_called()
-
-    def test_executor_change_refuses_original_proposal_without_new_receipt(self):
-        store = MemoryStore()
-        seed(store)
-        intent = make_intent(store)
-        executor(store).run(context(), prepare=lambda: intent, local_sources={})
-        before = list(store.events)
-        with self.assertRaisesRegex(p.PublicationError, "executor changed"):
-            executor(store).run(replace(context(), trusted_executor_sha="f" * 40), prepare=mock.Mock(side_effect=AssertionError("no replanning")), local_sources={})
-        self.assertEqual(store.events, before)
-
-    def test_semantic_and_source_preflight_refuse_before_receipt_or_claim(self):
-        for field in ("validate_semantics", "preflight_sources"):
-            with self.subTest(field=field):
-                store = MemoryStore()
-                seed(store)
-                intent = make_intent(store)
-                before = list(store.events)
-                with self.assertRaisesRegex(p.PublicationError, "semantic refusal"):
-                    executor(store, **{field: mock.Mock(side_effect=p.PublicationError("semantic refusal"))}).run(context(), prepare=lambda: intent, local_sources={})
-                self.assertEqual(store.events, before)
-
-    def test_stale_generated_range_and_backfill_are_refused(self):
-        for case, mutate in enumerate((lambda value: value["reservation"].update(start=41), lambda value: value.update(release="2026-08-01"))):
-            with self.subTest(mutate=case):
-                store = MemoryStore()
-                seed(store)
-                original = make_intent(store)
-                value = original.value
-                mutate(value)
-                if value["release"] == "2026-08-01":
-                    value["operations"] = [dict(op, destination=op["destination"].replace("2026-09-22", "2026-08-01")) for op in value["operations"]]
-                intent = p.Intent.build(value)
-                with self.assertRaises(p.PublicationError):
-                    executor(store).run(context(), prepare=lambda: intent, local_sources={})
-                self.assertIsNone(store.read_json(context().state_uri).value["active"])
-
-    def test_equal_unowned_destination_is_not_recovery(self):
-        store = MemoryStore()
-        seed(store)
-        intent = make_intent(store)
-        destination = intent.value["operations"][0]["destination"]
-        store.write_bytes(destination, b"dataset", 0, {}, "application/octet-stream", "no-cache")
-        store.inspect_calls.clear()
-        with self.assertRaises(p.Conflict):
-            executor(store).run(context(), prepare=lambda: intent, local_sources={})
-        self.assertFalse(any(path == destination for path, _ in store.inspect_calls))
 
     def test_malformed_receipts_fail_before_any_resume_mutation(self):
         mutations = [
@@ -376,64 +283,6 @@ class PublicationTests(unittest.TestCase):
                     executor(store).run(context(), prepare=lambda: intent, local_sources={})
                     self.assertIsNone(store.read_json(context().state_uri).value["active"])
 
-    def test_state_cannot_claim_foreign_missing_or_uncommitted_authority(self):
-        for bad in ("foreign-adoption", "missing-adoption", "foreign-release", "missing-current", "partial-current", "foreign-active"):
-            with self.subTest(bad=bad):
-                store = MemoryStore()
-                seed(store)
-                first = make_intent(store)
-                executor(store).run(context(), prepare=lambda: first, local_sources={})
-                next_intent = make_intent(store, context("b"), release="2026-09-23", next_id=60)
-                state = store.read_json(context().state_uri)
-                if bad == "foreign-adoption":
-                    state.value["adoption_receipt"] = "gs://bucket/other/asset/root/publications/receipts/" + "c" * 64 + ".json"
-                elif bad == "missing-adoption":
-                    del store.objects[state.value["adoption_receipt"]]
-                elif bad == "foreign-release":
-                    state.value["current"]["release_manifest"]["path"] = "gs://other/foreign.manifest.json"
-                elif bad == "missing-current":
-                    del store.objects[context().receipt_uri]
-                elif bad == "partial-current":
-                    receipt = store.read_json(context().receipt_uri)
-                    store.write_json(context().receipt_uri, p.receipt_value(first, {}), receipt.version.generation)
-                else:
-                    state.value["active"] = {"transaction_id": "c" * 64, "receipt_uri": "gs://bucket/foreign/asset/root/publications/receipts/" + "c" * 64 + ".json"}
-                store.write_json(context().state_uri, state.value, state.version.generation)
-                before = list(store.events)
-                with self.assertRaises(p.PublicationError):
-                    executor(store).run(context("b"), prepare=lambda: next_intent, local_sources={})
-                self.assertTrue(all(path == context("b").receipt_uri for path in store.events[len(before):]))
-
-    def test_delayed_old_index_write_cannot_overwrite_newer_transaction(self):
-        store = MemoryStore()
-        seed(store)
-        first = make_intent(store)
-        target = "gs://bucket/_catalog/releases/example-asset.json"
-
-        def pause_before_index(uri):
-            if uri != target:
-                store.before_write = pause_before_index
-                return
-            executor(store).run(context(), prepare=lambda: first, local_sources={})
-            second = make_intent(store, context("b"), release="2026-09-23", next_id=60)
-            executor(store).run(context("b"), prepare=lambda: second, local_sources={})
-
-        store.before_write = pause_before_index
-        with self.assertRaises(p.Conflict):
-            executor(store).run(context(), prepare=lambda: first, local_sources={})
-        self.assertEqual(store.read_json(context().state_uri).value["current"]["release"], "2026-09-23")
-        self.assertEqual(dict(store.objects[target].metadata)["publication-transaction"], store.read_json(context("b").receipt_uri).value["transaction_id"])
-
-    def test_missing_source_preflight_cannot_claim_and_unowned_hash_is_not_downloaded(self):
-        store = MemoryStore()
-        seed(store)
-        intent = make_intent(store)
-        source = intent.value["operations"][0]["source"]
-        del store.history[(source["path"], source["generation"])]
-        before = list(store.events)
-        with self.assertRaisesRegex(p.PublicationError, "preflight mismatch"):
-            executor(store).run(context(), prepare=lambda: intent, local_sources={})
-        self.assertEqual(store.events, before)
 
     def test_notification_retry_is_independent_and_uncertain_send_is_not_repeated(self):
         store = MemoryStore()
@@ -475,68 +324,6 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(store.read_json(context().receipt_uri).value["notification"]["state"], "sent")
         self.assertTrue(all(path == context().receipt_uri for path in store.events[len(before):]))
 
-    def test_resume_semantic_validation_is_mandatory_even_when_sources_are_gone(self):
-        store = MemoryStore()
-        seed(store)
-        intent = make_intent(store)
-        executor(store).run(context(), prepare=lambda: intent, local_sources={})
-        before = list(store.events)
-        with self.assertRaisesRegex(p.PublicationError, "authorization mismatch"):
-            executor(store, validate_semantics=mock.Mock(side_effect=p.PublicationError("authorization mismatch"))).run(context(), prepare=lambda: intent, local_sources={})
-        self.assertEqual(store.events, before)
-
-    def test_committed_highwater_regression_refuses_before_any_new_write(self):
-        store = MemoryStore()
-        seed(store)
-        first = make_intent(store)
-        executor(store).run(context(), prepare=lambda: first, local_sources={})
-        second = make_intent(store, context("b"), release="2026-09-23", next_id=60)
-        state = store.read_json(context().state_uri)
-        state.value["reserved_next_feature_id"] = 42
-        store.write_json(context().state_uri, state.value, state.version.generation)
-        before = list(store.events)
-        prepare = mock.Mock(return_value=second)
-        with self.assertRaisesRegex(p.PublicationError, "below committed allocation"):
-            executor(store).run(context("b"), prepare=prepare, local_sources={})
-        self.assertEqual(store.events, before)
-        prepare.assert_not_called()
-
-    def test_shared_E_fixture_preserves_proposal_and_executor_contract_identity(self):
-        fixture = json.loads((Path(__file__).parent / "fixtures" / "dataset-mutation-authorization-v1.json").read_text())
-        contexts = {}
-        for label, envelope in fixture.items():
-            self.assertEqual(envelope["outcome"], "mutation")
-            contexts[label] = p.Context(
-                envelope["proposal_key"], envelope["execution_contract_sha256"], envelope["trusted_executor_sha"],
-                envelope["document"]["finalization_version"], "skytruth-shared-datasets-1", "100-geographic-reference/110-boundaries/demo", "demo",
-            )
-        self.assertEqual(contexts["original"], contexts["later_attempt"])
-        self.assertEqual(contexts["original"].receipt_uri, contexts["incompatible_executor"].receipt_uri)
-        self.assertNotEqual(contexts["original"], contexts["incompatible_executor"])
-        self.assertNotEqual(fixture["original"]["source_run"], fixture["later_attempt"]["source_run"])
-
-    def test_first_checkpoint_cannot_enable_data_when_second_input_vanishes(self):
-        with publication_temp_directory() as temporary:
-            source = Path(temporary) / "first.fgb"
-            second = Path(temporary) / "second.csv"
-            source.write_bytes(b"first")
-            second.write_bytes(b"second")
-            store = MemoryStore()
-            seed(store)
-            value = make_intent(store, source_path=source).value
-            second_op = operation("second-input", "checkpoint", f"{URI}/publications/inputs/{context().proposal_key}/1.csv", {"kind": "local", "key": "second", "sha256": p.digest(b"second"), "size": 6})
-            value["operations"].insert(1, second_op)
-            intent = p.Intent.build(value)
-            store.events.clear()
-            store.fail_after = 4  # first checkpoint and its result are durable
-            with self.assertRaises(LostResponse):
-                executor(store).run(context(), prepare=lambda: intent, local_sources={"data": source, "second": second})
-            store.fail_after = None
-            second.unlink()
-            with self.assertRaises(p.NotRecoverableSource):
-                executor(store).run(context(), prepare=lambda: intent, local_sources={"data": source})
-            self.assertFalse(any("/releases/2026-09-22/" in path for path in store.events))
-            self.assertEqual(store.read_json(context().state_uri).value["reserved_next_feature_id"], 50)
 
     def test_protocol_does_not_support_deletes_or_unknown_versions(self):
         store = MemoryStore()

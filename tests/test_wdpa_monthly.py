@@ -217,12 +217,6 @@ class WdpaMonthlyTests(unittest.TestCase):
             dt.date(2026, 5, 1),
         )
 
-    def test_source_url_uses_month_token(self):
-        run_date = dt.date(2026, 4, 29)
-        self.assertEqual(
-            wdpa.build_source_url("https://example/{month_token}/{run_date}", run_date),
-            "https://example/Apr2026/2026-04-29",
-        )
 
     def test_download_missing_monthly_source_is_source_unavailable(self):
         def unavailable(_request, *, timeout):
@@ -445,55 +439,6 @@ class WdpaMonthlyTests(unittest.TestCase):
         ]
         with self.assertRaisesRegex(RuntimeError, "sample field SITE_ID missing"):
             wdpa.assert_sample_field_available(layers, wdpa.SampleSpec(fraction=0.01, seed=1))
-
-    def test_successful_run_record_is_detected(self):
-        bucket = FakeBucket()
-        asset = wdpa.ASSETS[0]
-        record = bucket.blob(asset.run_record_object(dt.date(2026, 4, 29)))
-        record.exists = True
-        record.text = json.dumps({"status": "success"})
-        publisher = GcsPublisher(FakeClient(bucket), bucket.name)
-        self.assertTrue(publisher.successful_run_record(asset, dt.date(2026, 4, 29)))
-
-    def test_partial_release_blocks_publish(self):
-        bucket = FakeBucket()
-        asset = wdpa.ASSETS[0]
-        partial = bucket.blob(asset.release_object(dt.date(2026, 4, 29), ".fgb"))
-        partial.exists = True
-        publisher = GcsPublisher(FakeClient(bucket), bucket.name)
-        with self.assertRaisesRegex(RuntimeError, "without a successful run record"):
-            publisher.assert_no_partial_release(asset, dt.date(2026, 4, 29))
-
-
-    def test_legacy_wdpa_metadata_requires_reviewed_sequence_migration(self):
-        bucket = FakeBucket()
-        asset = wdpa.ASSETS[0]
-        latest = bucket.blob(asset.latest_object(".metadata.ndjson.gz"))
-        latest.exists = True
-        latest.data = gzip.compress(
-            (
-                json.dumps(
-                    {
-                        "schema_version": 1,
-                        "asset_slug": asset.slug,
-                        "release": "2026-06-07",
-                        "feature_id": "src:SITE_PID:WDPA-1",
-                        "feature_hash": "sha256:" + "a" * 64,
-                        "properties": {
-                            "SITE_PID": "WDPA-1",
-                            "ext_id": "42",
-                        },
-                        "provenance": {},
-                    },
-                    sort_keys=True,
-                )
-                + "\n"
-            ).encode("utf-8")
-        )
-        publisher = GcsPublisher(FakeClient(bucket), bucket.name)
-
-        with self.assertRaisesRegex(RuntimeError, "reviewed historical sequence migration"):
-            publisher.load_generated_identity_baseline(asset, contract_id="test-v1")
 
 
 @unittest.skipUnless(

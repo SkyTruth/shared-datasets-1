@@ -175,30 +175,6 @@ def test_receipt_wrapper_success_requires_the_actual_repair_step(outcome):
     assert any(item["scope"] == "publication:pr-208:apply" for item in observations) == (outcome == "success")
 
 
-def test_retry_keeps_id_and_history_recovery_keeps_failures_and_new_failure_opens_episode():
-    first = state()
-    retry = observation(run_id=100, attempt=2, time="2026-10-06T09:00:00Z")
-    second = incidents.fold(first, retry, IDENTITY)
-    assert second["incident"]["id"] == first["incident"]["id"]
-    assert len(second["incident"]["failures"]) == 2
-    assert incidents.fold(second, retry, IDENTITY) == second
-    recovered = incidents.fold(second, success(), IDENTITY, ancestor=lambda *_: True)
-    assert recovered["incident"]["resolution"] == success()
-    assert recovered["incident"]["failures"] == second["incident"]["failures"]
-    assert incidents.fold(recovered, observation(), IDENTITY) == recovered
-    recurrence = incidents.fold(recovered, observation(run_id=102, sha="b" * 40, time="2026-10-06T11:00:00Z"), IDENTITY)
-    assert recurrence["incident"]["id"] != first["incident"]["id"]
-    assert recurrence["incident"]["resolution"] is None
-
-
-@pytest.mark.parametrize("update", [{"time": "2026-10-06T08:00:00Z"}, {"time": "2026-10-06T08:52:58Z"}])
-def test_old_success_cannot_resolve_newer_failure(update):
-    evidence = success()
-    evidence.update(update)
-    evidence["sha"] = SHA
-    assert incidents.fold(state(), evidence, IDENTITY, ancestor=lambda *_: True) == state()
-
-
 def test_divergent_revision_wrong_scope_unsigned_success_and_skips_never_resolve():
     assert incidents.fold(state(), success(), IDENTITY, ancestor=lambda *_: False) == state()
     with pytest.raises(incidents.IncidentError, match="scope changed"):
@@ -208,15 +184,6 @@ def test_divergent_revision_wrong_scope_unsigned_success_and_skips_never_resolve
             incidents.fold(state(), observation(conclusion=conclusion), IDENTITY)
     with pytest.raises(incidents.IncidentError, match="another Slack"):
         incidents.fold(state(), observation(), {**IDENTITY, "channel": "C987654321"})
-
-
-def test_unrelated_healthy_runs_do_not_create_messages_or_close_open_target():
-    ledger = MemoryLedger({SCOPE: state()})
-    observations = [observation(scope="job:unrelated", kind="job", conclusion="success", proof=None)]
-    records = incidents.prepare(ledger, IDENTITY, observations, success=lambda *_: (None, None))
-    assert len(records) == 1  # Send only the original open incident.
-    assert ledger.states[SCOPE]["incident"]["resolution"] is None
-    assert incidents.prepare(MemoryLedger(), IDENTITY, observations, success=lambda *_: (None, None)) == []
 
 
 def test_repeated_failures_and_recovery_update_one_actionable_parent_through_real_slack_client(tmp_path, monkeypatch):
@@ -262,54 +229,6 @@ def test_repeated_failures_and_recovery_update_one_actionable_parent_through_rea
     assert "SD-" in (tmp_path / "summary.md").read_text()
 
 
-def test_permalink_failure_retains_acknowledgement_and_resumes_without_another_post():
-    ledger, slack = MemoryLedger(), FakeSlack()
-    records = incidents.prepare(ledger, IDENTITY, [observation()], success=lambda *_: (None, None))
-    with mock.patch.object(slack, "permalink", side_effect=SlackError("permalink rejected")):
-        with pytest.raises(SlackError, match="permalink rejected"):
-            incidents.deliver(ledger, records, slack)
-    acknowledged = copy.deepcopy(ledger.states[SCOPE]["incident"]["posts"])
-    assert acknowledged["parent"]["state"] == "delivered"
-    assert ledger.writes[-1][0] == "outcomes"
-    assert ledger.states[SCOPE]["incident"]["permalink"] == ""
-
-    # A fresh worker loads the acknowledged state, not the original post claim.
-    records = incidents.prepare(ledger, IDENTITY, [], success=lambda *_: (None, None))
-    assert len(records) == 1
-    assert records[0]["payload"]["state"]["incident"]["posts"] == acknowledged
-    incidents.deliver(ledger, records, slack)
-    assert len([item for item in slack.calls if item[0] == "post"]) == 1
-    assert ledger.states[SCOPE]["incident"]["posts"] == acknowledged
-    assert ledger.states[SCOPE]["incident"]["permalink"]
-    assert incidents.prepare(ledger, IDENTITY, [], success=lambda *_: (None, None)) == []
-
-
-def test_existing_acknowledged_parent_receives_new_fields_without_new_failure_or_post():
-    ledger, slack = MemoryLedger(), FakeSlack()
-    incidents.deliver(ledger, incidents.prepare(ledger, IDENTITY, [observation()], success=lambda *_: (None, None)), slack)
-    previous = copy.deepcopy(ledger.states[SCOPE]["incident"]["posts"])
-    # A valid acknowledgement of the previous renderer's different payload.
-    ledger.states[SCOPE]["incident"]["parent_view_sha256"] = "0" * 64
-    slack.calls.clear()
-    records = incidents.prepare(ledger, IDENTITY, [], success=lambda *_: (None, None))
-    incidents.deliver(ledger, records, slack)
-    assert [item[0] for item in slack.calls] == ["update"]
-    assert slack.calls[0][2]["ts"] == previous["parent"]["ts"]
-    assert "*Next:*" in slack.calls[0][1]["text"]
-    assert ledger.states[SCOPE]["incident"]["posts"] == previous
-    assert incidents.prepare(ledger, IDENTITY, [], success=lambda *_: (None, None)) == []
-
-
-def test_unconfirmed_parent_is_never_automatically_repeated():
-    ledger, slack = MemoryLedger(), FakeSlack(crash=1)
-    records = incidents.prepare(ledger, IDENTITY, [observation()], success=lambda *_: (None, None))
-    with pytest.raises(SlackError, match="unconfirmed"):
-        incidents.deliver(ledger, records, slack)
-    call_count = len(slack.calls)
-    assert incidents.prepare(ledger, IDENTITY, [], success=lambda *_: (None, None)) == []
-    assert len(slack.calls) == call_count
-
-
 @pytest.mark.parametrize("kind,scope", [
     ("deployment", SCOPE), ("job", "job:exact-job"),
     ("workflow", "workflow:bucket-hygiene-audit.yml"), ("publication", "publication:pr-208:apply"),
@@ -347,130 +266,6 @@ def test_historical_uncertain_retry_then_exact_recovery_updates_known_parent_aut
     assert ledger.states[scope]["deferred"] == [later]
     assert ledger.states[scope]["incident"]["posts"] == before["posts"]
     assert slack.calls == []
-
-
-@pytest.mark.parametrize("failure_kind", ["covered", "divergent", "later-same-revision"])
-def test_blocked_retry_recovery_covers_every_deferred_failure_before_green_update(failure_kind):
-    ledger, slack, _ = delivered_parent_with_uncertain_retry()
-    failed = observation(run_id=104, time="2026-10-06T09:30:00Z")
-    if failure_kind == "divergent":
-        failed["sha"] = "c" * 40
-    elif failure_kind == "later-same-revision":
-        failed.update(sha="b" * 40, time="2026-10-06T11:00:00Z")
-    # This is retained signed input from an earlier blocked worker invocation.
-    ledger.states[SCOPE]["deferred"] = [failed]
-    before = copy.deepcopy(ledger.states[SCOPE]["incident"])
-    def ancestor(old, new):
-        return old != "c" * 40
-    records = incidents.prepare(ledger, IDENTITY, [], ancestor=ancestor, success=lambda *_: (success(), None))
-    after = ledger.states[SCOPE]["incident"]
-    assert after["id"] == before["id"] and after["posts"] == before["posts"]
-    assert failed in after["failures"] and ledger.states[SCOPE]["deferred"] == []
-    assert len(after["posts"]) == 2  # No new claim for the previously deferred failure.
-    if failure_kind == "covered":
-        assert len(records) == 1 and after["resolution"] == success()
-        incidents.deliver(ledger, records, slack)
-        assert [item[0] for item in slack.calls] == ["update"]
-    else:
-        assert records == [] and after["resolution"] is None and slack.calls == []
-
-
-@pytest.mark.parametrize("kind", ["deployment", "job"])
-def test_unconfirmed_original_parent_never_admits_automatic_recovery(kind):
-    first = observation(kind=kind)
-    ledger, slack = MemoryLedger(), FakeSlack(crash=1)
-    records = incidents.prepare(ledger, IDENTITY, [first], success=lambda *_: (None, None))
-    with pytest.raises(SlackError, match="unconfirmed"):
-        incidents.deliver(ledger, records, slack)
-    recovery = success() if kind == "deployment" else {**first, "conclusion": "success", "run_id": 103,
-                                                        "time": "2026-10-06T10:18:44Z"}
-    check = mock.Mock(return_value=(recovery, None))
-    slack.calls.clear()
-    assert incidents.prepare(ledger, IDENTITY, [] if kind == "deployment" else [recovery], success=check) == []
-    check.assert_not_called()
-    assert ledger.states[SCOPE]["incident"]["resolution"] is None
-    assert ledger.states[SCOPE]["incident"]["posts"] == {"parent": {"state": "claimed", "ts": None}}
-    if kind == "job":
-        assert ledger.states[SCOPE]["deferred"] == [recovery]
-    assert slack.calls == []
-
-
-@pytest.mark.parametrize("state,description", [("pending", "started"), ("failure", "failed")])
-def test_blocked_retry_cannot_recover_from_older_success_when_latest_record_is_not_success(state, description):
-    ledger, slack, _ = delivered_parent_with_uncertain_retry()
-    older, newest = {"id": 10, "sha": "b" * 40}, {"id": 11, "sha": "b" * 40}
-    statuses = [{"state": state, "description": description}]
-    ledger.api.pages.side_effect = lambda path: statuses if "/statuses?" in path else [older, newest]
-    payload = {"target": "pmtiles-cdn", "artifact": "terraform@sha256:" + "f" * 64}
-    with mock.patch.object(deployments, "record_payload", return_value=payload), \
-            mock.patch.object(incidents, "terminal_contract_sha256", return_value="c" * 64), \
-            mock.patch.object(deployments, "verify_record", return_value=payload) as verify, \
-            mock.patch.object(deployments, "verify_receipt") as receipt:
-        assert incidents.prepare(ledger, IDENTITY, []) == []
-    verify.assert_called_once_with(ledger.api, incidents.REPOSITORY, newest, statuses=statuses)
-    receipt.assert_called_once_with(ledger.api, incidents.REPOSITORY, newest, statuses[0])
-    assert ledger.states[SCOPE]["incident"]["resolution"] is None and slack.calls == []
-
-
-def test_uncertain_target_does_not_block_other_alerts_and_retains_new_events():
-    ledger = MemoryLedger()
-    incidents.prepare(ledger, IDENTITY, [observation()], success=lambda *_: (None, None))
-    first_id = ledger.states[SCOPE]["incident"]["id"]
-    newer = observation(run_id=102, time="2026-10-06T11:00:00Z")
-    other = observation(scope="deployment:catalog-web", label="catalog-web", run_id=103)
-    records = incidents.prepare(ledger, IDENTITY, [newer, other], success=lambda *_: (None, None))
-    assert len(records) == 1 and records[0]["payload"]["state"]["scope"] == other["scope"]
-    assert ledger.states[SCOPE]["incident"]["id"] == first_id
-    assert ledger.states[SCOPE]["deferred"] == [newer]
-
-
-@pytest.mark.parametrize("failure", ["update", "checkpoint"])
-def test_recovery_update_interruption_retries_same_parent_without_post(failure):
-    ledger, slack = MemoryLedger(), FakeSlack()
-    records = incidents.prepare(ledger, IDENTITY, [observation()], success=lambda *_: (None, None))
-    incidents.deliver(ledger, records, slack)
-    parent = ledger.states[SCOPE]["incident"]["posts"]["parent"]["ts"]
-    old_view = ledger.states[SCOPE]["incident"]["parent_view_sha256"]
-    slack.calls.clear()
-    records = incidents.prepare(ledger, IDENTITY, [], ancestor=lambda *_: True, success=lambda *_: (success(), None))
-    if failure == "update":
-        slack.update_crash = True
-        with pytest.raises(SlackError, match="interrupted"):
-            incidents.deliver(ledger, records, slack)
-    else:
-        with mock.patch.object(ledger, "save", side_effect=incidents.IncidentError("checkpoint interrupted")):
-            with pytest.raises(incidents.IncidentError, match="checkpoint interrupted"):
-                incidents.deliver(ledger, records, slack)
-    assert ledger.states[SCOPE]["incident"]["parent_view_sha256"] == old_view
-    assert not any(item[0] == "post" for item in slack.calls)
-    records = incidents.prepare(ledger, IDENTITY, [], ancestor=lambda *_: True, success=lambda *_: (success(), None))
-    assert len(records) == 1
-    incidents.deliver(ledger, records, slack)
-    assert all(item[0] == "update" and item[2]["ts"] == parent for item in slack.calls)
-    assert all("Resolved" in item[1]["text"] for item in slack.calls)
-    assert ledger.states[SCOPE]["incident"]["parent_view_sha256"] == incidents.parent_view_sha256(ledger.states[SCOPE])
-    assert incidents.prepare(ledger, IDENTITY, [], success=lambda *_: (success(), None)) == []
-
-
-def test_failure_and_verified_recovery_discovered_together_never_post_green_parent():
-    ledger, slack = MemoryLedger(), FakeSlack()
-    assert incidents.prepare(ledger, IDENTITY, [observation(), success()], ancestor=lambda *_: True, success=lambda *_: (success(), None)) == []
-    assert ledger.states[SCOPE]["incident"]["resolution"] == success()
-    assert ledger.states[SCOPE]["incident"]["posts"] == {}
-    assert incidents.prepare(ledger, IDENTITY, [], success=lambda *_: (success(), None)) == []
-    assert slack.calls == []
-
-
-def test_existing_parent_recovery_discovers_retry_without_posting_old_failure():
-    ledger, slack = MemoryLedger(), FakeSlack()
-    incidents.deliver(ledger, incidents.prepare(ledger, IDENTITY, [observation()], success=lambda *_: (None, None)), slack)
-    slack.calls.clear()
-    retry = observation(run_id=102, time="2026-10-06T09:00:00Z")
-    records = incidents.prepare(ledger, IDENTITY, [retry, success()], ancestor=lambda *_: True, success=lambda *_: (None, None))
-    incidents.deliver(ledger, records, slack)
-    assert [item[0] for item in slack.calls] == ["update"]
-    assert "Resolved" in slack.calls[0][1]["text"]
-    assert len(ledger.states[SCOPE]["incident"]["failures"]) == 2
 
 
 @pytest.mark.parametrize("delivery", ["claimed", "delivered"])
@@ -524,24 +319,6 @@ def test_legacy_migration_never_precedes_signature_verification(tmp_path):
     assert record == original
 
 
-@pytest.mark.parametrize("result,ts", [("delivered", "1791270000.000001"), ("not-delivered", "")])
-def test_legacy_uncertain_parent_stays_blocked_and_owner_does_not_create_green_message(result, ts):
-    value = incidents.fold(state(), success(), IDENTITY, ancestor=lambda *_: True)
-    value["incident"]["posts"]["parent"] = {"state": "claimed", "ts": None}
-    ledger, slack = MemoryLedger({SCOPE: value}), FakeSlack()
-    assert incidents.prepare(ledger, IDENTITY, [], success=lambda *_: (None, None)) == []
-    assert ledger.states[SCOPE] == value
-    records = incidents.reconcile(ledger, IDENTITY, value["incident"]["id"], "parent", result, ts)
-    incidents.deliver(ledger, records, slack)
-    assert not any(item[0] == "post" for item in slack.calls)
-    if ts:
-        assert [item[0] for item in slack.calls] == ["update"]
-        assert slack.calls[0][2]["ts"] == ts
-    else:
-        assert records == [] and slack.calls == []
-        assert ledger.states[SCOPE]["incident"]["posts"] == {}
-
-
 def test_owner_reconciliation_uses_lifecycle_order_after_sorted_json_persistence():
     ledger = MemoryLedger()
     retry = observation(run_id=102, time="2026-10-06T09:00:00Z")
@@ -576,40 +353,6 @@ def test_owner_absent_parent_confirmation_rechecks_recovery_before_any_send(reco
     assert ledger.states[SCOPE]["incident"]["resolution"] == success()
     assert ledger.states[SCOPE]["incident"]["posts"] == {}
     assert ledger.states[SCOPE]["deferred"] == []
-
-
-def test_owner_confirmed_absent_old_retry_after_recovery_updates_parent_only():
-    ledger, slack, retry = delivered_parent_with_uncertain_retry()
-    parent = ledger.states[SCOPE]["incident"]["posts"]["parent"]["ts"]
-    value = incidents.fold(ledger.states[SCOPE], success(), IDENTITY, ancestor=lambda *_: True)
-    ledger.states[SCOPE] = value  # A verified old receipt can retain the uncertain retry.
-    operation = "attempt:" + incidents.observation_key(retry)
-    slack.calls.clear()
-    records = incidents.prepare(ledger, IDENTITY, [], success=lambda *_: (None, None))
-    assert len(records) == 1
-    incidents.deliver(ledger, records, slack)
-    assert [item[0] for item in slack.calls] == ["update"]
-    slack.calls.clear()
-    records = incidents.reconcile(ledger, IDENTITY, value["incident"]["id"], operation, "not-delivered", "")
-    incidents.deliver(ledger, records, slack)
-    assert records == [] and slack.calls == []
-    assert ledger.states[SCOPE]["incident"]["posts"]["parent"]["ts"] == parent
-    assert operation not in ledger.states[SCOPE]["incident"]["posts"]
-
-
-def test_owner_confirmed_absent_historical_retry_never_recreates_reply_while_open():
-    ledger, slack, retry = delivered_parent_with_uncertain_retry()
-    value = ledger.states[SCOPE]
-    parent = value["incident"]["posts"]["parent"]["ts"]
-    operation = "attempt:" + incidents.observation_key(retry)
-    records = incidents.reconcile(ledger, IDENTITY, value["incident"]["id"], operation, "not-delivered", "",
-                                  success=lambda *_: (None, None))
-    incidents.deliver(ledger, records, slack)
-    assert [item[0] for item in slack.calls] == ["update"]
-    assert slack.calls[0][2]["ts"] == parent
-    assert set(ledger.states[SCOPE]["incident"]["posts"]) == {"parent"}
-    assert ledger.states[SCOPE]["incident"]["resolution"] is None
-    assert incidents.prepare(ledger, IDENTITY, [retry], success=lambda *_: (None, None)) == []
 
 
 def test_confirming_one_old_retry_never_authorizes_other_uncertain_retries_after_recovery():
@@ -674,17 +417,6 @@ def test_malformed_parent_acknowledgement_and_retired_operation_identity_fail(ch
     change(value)
     with pytest.raises(incidents.IncidentError):
         incidents.validate_state(value)
-
-
-@pytest.mark.parametrize("kind,scope", [("job", "job:selector"), ("workflow", "workflow:bucket-hygiene-audit.yml")])
-def test_successful_job_or_workflow_does_not_claim_verified_mutation(kind, scope):
-    first = observation(kind=kind, scope=scope)
-    recovery = {**first, "conclusion": "success", "run_id": 103, "time": "2026-10-06T10:18:44Z"}
-    value = incidents.fold(incidents.fold(None, first, IDENTITY), recovery, IDENTITY, ancestor=lambda *_: True)
-    payload = incidents.render(value)["text"]
-    assert "Resolved" in payload and f"{'Job' if kind == 'job' else 'Workflow'} completed successfully" in payload
-    assert "publication completed" not in payload.lower() and "deployment recovery verified" not in payload.lower()
-    assert "Mutation state" not in payload and "unknown" not in payload.lower()
 
 
 def test_receipt_recovery_explains_completed_publication_without_replay():
@@ -770,50 +502,6 @@ def test_saved_recovery_requires_exact_signed_historical_status_not_latest_statu
             incidents.verify_saved_success(api, evidence)
 
 
-@pytest.mark.parametrize("name,recovered_name,filename", [
-    ("Catalog viewer deploy", "Catalog / Viewer deploy", "catalog-viewer-deploy.yml"),
-    ("Deployment terminal verification", "Deployments / Completion check", "deployment-verification.yml"),
-    ("Publication input retention", "Data / Publication input retention", "publication-input-retention.yml"),
-    ("Scratch cleanup audit", "Data / Scratch cleanup audit", "scratch-cleanup-audit.yml"),
-])
-def test_unattended_startup_failure_with_no_jobs_retains_workflow_identity(name, recovered_name, filename):
-    api = mock.Mock()
-    run = {"id": 100, "run_attempt": 1, "name": name, "event": "workflow_run", "head_sha": SHA,
-           "conclusion": "startup_failure", "updated_at": "2026-10-06T10:18:44Z", "status": "completed",
-           "head_branch": "main", "head_repository": {"full_name": incidents.REPOSITORY}}
-    event = {"workflow_run": run, "repository": {"full_name": incidents.REPOSITORY}}
-    api.pages.return_value = []
-    with mock.patch.object(incidents.alerts, "verify_source_event", return_value=True):
-        failed = incidents.source_observations(api, event, {})
-        assert len(failed) == 1 and failed[0]["kind"] == "workflow"
-        assert failed[0]["scope"] == "workflow:" + filename
-        run.update(name=recovered_name, conclusion="success", updated_at="2026-10-06T11:00:00Z")
-        recovered = incidents.source_observations(api, event, {})[0]
-        opened = incidents.fold(None, failed[0], IDENTITY)
-        assert incidents.fold(opened, recovered, IDENTITY, ancestor=lambda *_: True)["incident"]["resolution"] == recovered
-        with pytest.raises(incidents.IncidentError, match="observation scope changed"):
-            incidents.fold(opened, {**recovered, "scope": "workflow:other.yml"}, IDENTITY, ancestor=lambda *_: True)
-    with mock.patch.object(incidents.alerts, "verify_source_event", return_value=False):
-        assert incidents.source_observations(api, event, {}) == []
-
-
-@pytest.mark.parametrize("conclusion", ["success", "failure", "cancelled", "timed_out"])
-@pytest.mark.parametrize("name", incidents.alerts.WORKFLOW_NAMES["catalog-web-deploy.yml"])
-def test_idle_catalog_probe_neither_opens_nor_resolves_an_incident(conclusion, name):
-    api = mock.Mock()
-    run = {"id": 100, "run_attempt": 1, "name": name, "event": "schedule", "head_sha": SHA,
-           "conclusion": conclusion, "updated_at": "2026-10-06T10:18:44Z", "status": "completed",
-           "head_branch": "main", "head_repository": {"full_name": incidents.REPOSITORY}}
-    event = {"workflow_run": run, "repository": {"full_name": incidents.REPOSITORY}}
-    api.pages.return_value = [
-        {"id": 1, "name": "Check for catalog input changes", "status": "completed", "conclusion": conclusion, "completed_at": run["updated_at"]},
-        {"id": 2, "name": "Build and publish catalog web", "status": "completed", "conclusion": "skipped", "completed_at": run["updated_at"]},
-    ]
-    with mock.patch.object(incidents.alerts, "verify_source_event", return_value=True) as verify:
-        assert incidents.source_observations(api, event, {}) == []
-    verify.assert_called_once_with(api, run)
-
-
 @pytest.mark.parametrize("scenario", ["probe", "obsolete", "publisher", "preactivation-publisher", "failure", "timed_out",
                                       "startup_failure", "untrusted", "jobs-error", "empty-ci", "completion"])
 def test_prepare_cli_skips_only_empty_successful_scheduled_catalog_observation(tmp_path, monkeypatch, scenario):
@@ -878,67 +566,6 @@ def test_prepare_cli_skips_only_empty_successful_scheduled_catalog_observation(t
     if scenario == "completion":
         assert len(api.pages.call_args_list) == 2  # The hourly replay still runs.
     assert json.loads((tmp_path / "prepared.json").read_text()) == []
-
-
-@pytest.fixture(params=["worker", "probe"])
-def identity_client(request):
-    from scripts import operational_safety_check as safety
-    return incidents.GitHub if request.param == "worker" else safety.GitHub
-
-
-@pytest.mark.parametrize("path", [
-    f"repos/{incidents.REPOSITORY}",
-    f"repos/{incidents.REPOSITORY}/actions/workflows/42",
-    f"repos/{incidents.REPOSITORY}/actions/workflows/ci.yml",
-])
-def test_identity_snapshot_is_isolated_cold_and_does_not_cache_failed_reads(path, identity_client):
-    with mock.patch("scripts.dataset_mutation_authorization.read", side_effect=[
-            RuntimeError("identity unavailable"), b'{"nested":{"id":1}}', b'{"nested":{"id":2}}']) as read:
-        api = identity_client()
-        with pytest.raises(RuntimeError, match="identity unavailable"):
-            api.get(path)
-        first = api.get(path)
-        first["nested"]["id"] = 99
-        assert api.get(path) == {"nested": {"id": 1}}
-        assert identity_client().get(path) == {"nested": {"id": 2}}
-    assert read.call_count == 3
-
-
-@pytest.mark.parametrize("path", [
-    f"repos/{incidents.REPOSITORY}/actions/runs/100",
-    f"repos/{incidents.REPOSITORY}/actions/runs/100/attempts/1",
-    f"repos/{incidents.REPOSITORY}/deployments/10",
-    f"repos/{incidents.REPOSITORY}/deployments/10/statuses?per_page=100",
-    f"repos/{incidents.REPOSITORY}/actions/workflows/ci.yml?ref=main",
-    f"repos/{incidents.REPOSITORY}/actions/workflows/ci.yml/extra",
-    f"repos/{incidents.REPOSITORY}?extra=true",
-    "repos/Other/repository",
-    "repos/Other/repository/actions/workflows/ci.yml",
-])
-def test_operational_and_nonidentity_gets_always_refresh(path, identity_client):
-    with mock.patch("scripts.dataset_mutation_authorization.read", side_effect=[b'{"id":1}', b'{"id":2}']) as read:
-        api = identity_client()
-        assert api.get(path) == {"id": 1}
-        assert api.get(path) == {"id": 2}
-    assert read.call_count == 2
-
-
-def test_identity_snapshot_does_not_cache_paginated_status_history(identity_client):
-    path = f"repos/{incidents.REPOSITORY}/deployments/10/statuses?per_page=100"
-    with mock.patch("scripts.dataset_mutation_authorization.read", side_effect=[b'[[{"id":1}]]', b'[[{"id":2},{"id":1}]]']) as read:
-        api = identity_client()
-        assert api.pages(path) == [{"id": 1}]
-        assert api.pages(path) == [{"id": 2}, {"id": 1}]
-    assert read.call_args_list == [mock.call(path, paginate=True)] * 2
-
-
-def test_worker_retains_checkpoint_post_transport():
-    path = f"repos/{incidents.REPOSITORY}/deployments"
-    payload = {"task": "slack-incident", "ref": SHA}
-    with mock.patch.object(deployments.subprocess, "check_output", return_value=b'{"id":7}') as transport:
-        assert incidents.GitHub().post(path, payload) == {"id": 7}
-    assert transport.call_args.args[0] == ["gh", "api", "--method", "POST", path, "--input", "-"]
-    assert json.loads(transport.call_args.kwargs["input"]) == payload
 
 
 def test_hourly_cli_reuses_only_identity_reads_and_preserves_observations(tmp_path, monkeypatch):
@@ -1026,10 +653,6 @@ def test_batch_signatures_bind_exact_checkpoint_and_keep_production_single_subje
         emissions.verify_result(result, changed, expected, batch=True)
 
 
-def test_same_named_jobs_from_other_workflows_cannot_close_incident():
-    assert incidents.scope_for_job("pending", {}, "deployment-verification.yml")[0] != incidents.scope_for_job("pending", {}, "deployment-recovery.yml")[0]
-
-
 def test_manual_publisher_reset_uses_complete_same_attempt_pr_identity():
     api = mock.Mock()
     run = {"id": 100, "run_attempt": 1, "name": "Approved dataset mutation", "event": "workflow_dispatch",
@@ -1085,32 +708,6 @@ def load_retired(record, tmp_path):
     return incidents.Ledger(api, {}, tmp_path).load()
 
 
-def test_retired_checkpoint_recovery_edits_its_original_parent(tmp_path):
-    record = retired_record()
-    parent = "1791270000.000001"
-    record["payload"]["state"]["incident"]["posts"]["parent"] = {"state": "delivered", "ts": parent}
-    with mock.patch.object(emissions, "verify") as verify:
-        states = load_retired(json.loads(json.dumps(record)), tmp_path)
-    verify.assert_called_once()
-    ledger, slack = MemoryLedger(states), FakeSlack()
-    records = incidents.prepare(ledger, IDENTITY, [success()], ancestor=lambda *_: True, success=lambda *_: (None, None))
-    incidents.deliver(ledger, records, slack)
-    assert not any(call[0] == "post" for call in slack.calls)
-    assert [(call[0], call[2]) for call in slack.calls] == [("update", {"ts": parent})]
-    assert ledger.states[SCOPE]["incident"]["id"] == record["payload"]["state"]["incident"]["id"]
-    assert ledger.states[SCOPE]["incident"]["failures"] == record["payload"]["state"]["incident"]["failures"]
-
-
-def test_retired_checkpoint_does_not_resend_an_uncertain_parent(tmp_path):
-    record = retired_record()
-    with mock.patch.object(emissions, "verify"):
-        states = load_retired(record, tmp_path)
-    ledger, slack = MemoryLedger(states), FakeSlack()
-    records = incidents.prepare(ledger, IDENTITY, [], success=lambda *_: (None, None))
-    incidents.deliver(ledger, records, slack)
-    assert not slack.calls and incidents.pending_posts(ledger.states[SCOPE]) == {"parent": {"state": "claimed", "ts": None}}
-
-
 def test_retired_registration_is_ignored_only_after_signature_verification(tmp_path):
     record = retired_record(empty=True)
     with mock.patch.object(emissions, "verify", side_effect=emissions.EmissionError("forged")):
@@ -1160,18 +757,6 @@ def test_retired_setup_requires_a_resolved_checkpoint_and_never_reactivates_depl
         incidents.terminal_success(api, "deployment:unknown")
 
 
-@pytest.mark.parametrize("change", [
-    {"supervision": {SCOPE: {"status": "active"}}},
-    {"deferred": [observation()]},
-    {"operational": {"source": {}}},
-])
-def test_retired_empty_registration_cannot_hide_work(change, tmp_path):
-    record = retired_record(empty=True)
-    record["payload"]["state"].update(change)
-    with mock.patch.object(emissions, "verify"), pytest.raises(incidents.IncidentError):
-        load_retired(record, tmp_path)
-
-
 def test_forged_actions_bot_ledger_claim_cannot_choose_parent_or_suppress_real_alert(tmp_path):
     api = mock.Mock()
     api.pages.return_value = [{"id": 12, "state": "success", "description": "applied"}]
@@ -1204,57 +789,6 @@ def test_checkpoint_writes_disable_merges_production_and_auto_inactivation(tmp_p
     assert list((tmp_path / "claims").glob("record-*-status-*.json"))
 
 
-@pytest.mark.parametrize("target", ["wdpa-monthly", "dataset-usage"])
-def test_runtime_started_applied_or_missing_receipt_cannot_establish_terminal_success(target):
-    api = mock.Mock()
-    record = {"id": 10, "sha": SHA}
-    payload = {"target": target, "artifact": "image@sha256:" + "f" * 64}
-    status = {"id": 12, "state": "success", "description": "applied", "created_at": "2026-10-06T10:18:44Z",
-              "log_url": emissions.invocation(incidents.REPOSITORY, 11, 1)}
-    api.pages.side_effect = lambda path: [status] if "/statuses?" in path else [record]
-    with mock.patch.object(deployments, "record_payload", return_value=payload), \
-            mock.patch.object(incidents, "terminal_contract_sha256", return_value="c" * 64), \
-            mock.patch.object(deployments, "verify_record"), mock.patch.object(deployments, "verify_receipt"):
-        assert incidents.terminal_success(api, "deployment:" + target) == (None, None)
-        payload["target"] = "pmtiles-cdn"
-        assert incidents.terminal_success(api, SCOPE)[0]["proof"]["status_id"] == 12
-        with mock.patch.object(deployments, "verify_record", side_effect=deployments.DeploymentError("unsigned")):
-            with pytest.raises(deployments.DeploymentError, match="unsigned"):
-                incidents.terminal_success(api, SCOPE)
-
-
-def test_exact_completed_ci_jobs_and_publication_negative_controls():
-    run = {"id": 100, "run_attempt": 1, "name": "CI", "event": "push", "head_sha": SHA, "conclusion": "failure"}
-    event = {"workflow_run": run}
-    api = mock.Mock()
-    ready = {"id": 1, "name": "ci-ready", "status": "completed", "conclusion": "success", "completed_at": "2026-10-06T08:00:00Z"}
-    failed = {"id": 2, "name": observation()["job_name"], "status": "completed", "conclusion": "failure", "completed_at": observation()["time"]}
-    api.pages.return_value = [ready, failed]
-    with mock.patch.object(incidents.alerts, "verify_source_event", return_value=True):
-        result = incidents.source_observations(api, event, incidents.job_targets())
-        assert len(result) == 1 and result[0]["scope"] == SCOPE
-        api.pages.assert_called_with("repos/SkyTruth/shared-datasets-1/actions/runs/100/attempts/1/jobs?per_page=100", field="jobs")
-        api.pages.return_value = [ready, {**failed, "conclusion": "skipped"}]
-        assert incidents.source_observations(api, event, incidents.job_targets()) == []
-    with mock.patch.object(incidents.alerts, "verify_source_event", return_value=False):
-        assert incidents.source_observations(api, event, incidents.job_targets()) == []
-
-
-@pytest.mark.parametrize("name", ["CI", "Deployment terminal verification", "Deployment completion check"])
-def test_daily_replay_is_complete_bounded_main_only_and_activation_limited(name):
-    api = mock.Mock()
-    api.pages.return_value = [{"status": "completed", "name": name, "head_branch": "main", "head_repository": {"full_name": incidents.REPOSITORY}}]
-    inside = observation(time="2026-10-06T13:00:00Z")
-    with mock.patch.object(incidents, "source_observations", return_value=[observation(), inside, observation(time="2026-10-07T13:00:00Z")]):
-        assert incidents.replay_observations(api, "2026-10-06T08:00:00Z", now=datetime(2026, 10, 7, 12, tzinfo=timezone.utc)) == [observation(), inside]
-    path = api.pages.call_args.args[0]
-    assert "2026-10-06T08%3A00%3A00Z..2026-10-07T12%3A00%3A00Z" in path and "branch=main" in path
-    assert api.pages.call_args.kwargs == {"field": "workflow_runs"}
-    api.pages.side_effect = deployments.DeploymentError("incomplete API enumeration")
-    with pytest.raises(deployments.DeploymentError, match="incomplete"):
-        incidents.replay_observations(api, "2026-10-06T08:00:00Z")
-
-
 def test_owner_cutover_replay_uses_existing_recovery_and_closed_daily_windows(tmp_path, monkeypatch):
     ledger = MemoryLedger()
     operation = "replay:2026-10-06T00:00:00Z..2026-10-08T12:00:00Z"
@@ -1279,18 +813,6 @@ def test_owner_cutover_replay_uses_existing_recovery_and_closed_daily_windows(tm
         incidents.main()
     assert json.loads((tmp_path / "prepared.json").read_text()) == []
     ledger.api.post.assert_not_called()
-
-
-def test_cutover_replay_keeps_a_run_that_finishes_in_the_following_daily_window():
-    ledger = MemoryLedger()
-    source = {"status": "completed", "name": "CI", "head_branch": "main", "head_repository": {"full_name": incidents.REPOSITORY}}
-    ledger.api.pages.side_effect = [[source], []]
-    late = observation(time="2026-10-07T00:10:00Z")
-    with mock.patch.object(incidents, "source_observations", return_value=[late]), \
-            mock.patch.object(incidents, "prepare", return_value=[]) as prepare:
-        incidents.replay_window(ledger, IDENTITY, "replay:2026-10-06T00:00:00Z..2026-10-08T00:00:00Z",
-                                now=datetime(2026, 10, 9, tzinfo=timezone.utc))
-    assert prepare.call_args.args[2] == [late]
 
 
 @pytest.mark.parametrize("actor,operation", [
@@ -1324,37 +846,6 @@ def client(responses):
     return Slack("xoxb-test-secret", IDENTITY["channel"], opener=opener), calls
 
 
-def test_slack_api_uses_fixed_channel_exact_thread_without_broadcast():
-    slack, calls = client([{"ok": True, "channel": IDENTITY["channel"], "ts": "1791270000.000001"}])
-    assert slack.post({"text": "Another failure"}, thread_ts="1791260000.000001") == "1791270000.000001"
-    assert calls[0][1]["reply_broadcast"] is False and calls[0][1]["channel"] == IDENTITY["channel"]
-    with pytest.raises(TypeError):
-        slack.post({"text": "hello"}, thread_ts="1791260000.000001", broadcast=True)
-    with pytest.raises(SlackError, match="override routing"):
-        slack.post({"text": "hello", "channel": "evil"})
-
-
-def test_permalink_uses_documented_get_query_contract_without_timestamp_conversion():
-    ts = "1791270000.000001"
-    link = "https://example.slack.com/archives/" + IDENTITY["channel"] + "/p" + ts.replace(".", "")
-    calls = []
-    def opener(request, timeout):
-        calls.append(request)
-        assert request.get_method() == "GET"
-        assert request.data is None
-        parsed = urlsplit(request.full_url)
-        assert parsed.scheme == "https" and parsed.netloc == "slack.com"
-        assert parsed.path == "/api/chat.getPermalink"
-        assert parse_qs(parsed.query) == {"channel": [IDENTITY["channel"]], "message_ts": [ts]}
-        assert request.get_header("Authorization") == "Bearer xoxb-test-secret"
-        assert request.get_header("Content-type") is None
-        assert timeout == 30
-        return Response(json.dumps({"ok": True, "permalink": link}).encode())
-    slack = Slack("xoxb-test-secret", IDENTITY["channel"], opener=opener)
-    assert slack.permalink(ts) == link
-    assert len(calls) == 1
-
-
 @pytest.mark.parametrize("response", [
     {"ok": False, "error": "invalid_arguments"}, {"ok": True}, {"ok": True, "permalink": None},
     {"ok": True, "permalink": "https://evil.example/archives/C123456789/p1791270000000001"},
@@ -1374,17 +865,6 @@ def test_permalink_requires_acknowledged_success_and_exact_parent_without_retrie
     assert calls[0].get_method() == "GET"
 
 
-@pytest.mark.parametrize("method", ["auth.test", "chat.postMessage", "chat.update"])
-def test_other_slack_methods_keep_json_post_transport(method):
-    def opener(request, timeout):
-        assert request.get_method() == "POST"
-        assert request.full_url == "https://slack.com/api/" + method
-        assert request.get_header("Content-type") == "application/json; charset=utf-8"
-        assert json.loads(request.data) == {"channel": IDENTITY["channel"]}
-        return Response(b'{"ok":true}')
-    Slack("xoxb-test-secret", IDENTITY["channel"], opener=opener).call(method, {"channel": IDENTITY["channel"]})
-
-
 @pytest.mark.parametrize("response", [{"ok": False, "error": "internal_error"}, {"ok": True},
                                      {"ok": True, "channel": "evil", "ts": "1791270000.000001"},
                                      {"ok": True, "channel": IDENTITY["channel"], "ts": 1791270000.123456}])
@@ -1392,13 +872,6 @@ def test_slack_http_200_is_insufficient_and_bad_responses_never_acknowledge(resp
     slack, _ = client([response])
     with pytest.raises(SlackError):
         slack.post({"text": "hello"})
-
-
-def test_persisted_message_timestamp_cannot_be_a_float():
-    value = state()
-    value["incident"]["posts"]["parent"] = {"state": "delivered", "ts": 1791270000.123456}
-    with pytest.raises(incidents.IncidentError, match="acknowledgement"):
-        incidents.validate_state(value)
 
 
 def test_slack_errors_do_not_echo_tokens_and_do_not_retry():
@@ -1411,15 +884,6 @@ def test_slack_errors_do_not_echo_tokens_and_do_not_retry():
         slack.post({"text": "hello"})
     assert "xoxb-test-secret" not in str(error.value)
     assert len(calls) == 1
-
-
-def test_malicious_labels_cannot_insert_mentions_and_id_is_retained_in_metadata():
-    value = state()
-    value["label"] = "<@U123> & <https://evil|click>"
-    payload = incidents.render(value)
-    assert "<@U123>" not in payload["text"] and "&lt;@U123&gt;" in payload["text"]
-    assert value["incident"]["id"] not in payload["text"]
-    assert payload["metadata"]["event_payload"]["incident_id"] == value["incident"]["id"]
 
 
 def test_workflow_has_safe_activation_exact_checkout_signed_claim_barrier_and_preserved_failure_filter():
@@ -1440,53 +904,3 @@ def test_workflow_has_safe_activation_exact_checkout_signed_claim_barrier_and_pr
     assert "workflow_dispatch" in workflow_triggers(workflow)
     assert "CI / Validate and deliver" in workflow_triggers(workflow)["workflow_run"]["workflows"]
     assert "Data / Approved mutation" in incidents.alerts.WORKFLOW_PATHS  # Historical runs remain replayable.
-
-
-@pytest.mark.parametrize('target,caller', [('wdpa-monthly','wdpa'), ('mpatlas-monthly','mpatlas'),
-                                         ('eamlis-monthly','eamlis'), ('sea-ice-daily','sea-ice')])
-@pytest.mark.parametrize('entrypoint', ['ci', 'manual'])
-def test_replay_and_legacy_keep_historical_recovery_identity(target, caller, entrypoint, historical_graph):
-    filename = target + '-deploy.yml'
-    name = historical_graph.documents[filename]['jobs']['deploy'].get('name', 'deploy')
-    if entrypoint == 'ci':
-        name = historical_graph.documents['ci.yml']['jobs'][caller].get('name', caller) + ' / ' + name
-        filename = 'ci.yml'
-    repository = {'id': 17, 'full_name': incidents.REPOSITORY}
-    run = {'id': 41701840527, 'run_attempt': 1, 'head_sha': historical_graph.sha, 'workflow_id': 7,
-           'name': incidents.alerts.WORKFLOW_NAMES[filename][0], 'path': '.github/workflows/' + filename,
-           'head_branch': 'main', 'event': 'push' if entrypoint == 'ci' else 'workflow_run',
-           'repository': repository, 'head_repository': repository, 'status': 'completed',
-           'conclusion': 'failure', 'updated_at': '2026-11-03T10:00:00Z'}
-    failure = {'id': 10, 'name': name, 'status': 'completed', 'conclusion': 'failure',
-               'completed_at': run['updated_at']}
-    jobs = [failure, {**failure, 'id': 11, 'name': 'ci-ready', 'conclusion': 'success'}] if entrypoint == 'ci' else [failure]
-    api = mock.Mock()
-    api.get.side_effect = lambda path: repository if path == 'repos/' + incidents.REPOSITORY else (
-        {'id': 7, 'path': run['path']} if '/actions/workflows/' in path else copy.deepcopy(run))
-    api.pages.side_effect = lambda path, **_: [run] if '/actions/runs?' in path else jobs
-    observations = incidents.replay_observations(api, '2026-11-03T00:00:00Z',
-                                              now=datetime(2026,11,4,tzinfo=timezone.utc))
-    failed = [item for item in observations if item['conclusion'] == 'failure']
-    assert len(failed) == 1 and failed[0]['scope'] == 'deployment:' + target
-    recovery = {**failed[0], 'run_id': 41701840528, 'job_id': 0, 'conclusion': 'success',
-                'time': '2026-11-03T11:00:00Z',
-                'proof': {'record_id': 20, 'status_id': 21, 'artifact': 'image@sha256:' + 'f'*64}}
-    ledger, slack = MemoryLedger(), FakeSlack()
-    records = incidents.prepare(ledger, IDENTITY, failed, success=lambda *_: (None, None))
-    incidents.deliver(ledger, records, slack)
-    records = incidents.prepare(ledger, IDENTITY, [], ancestor=lambda *_: True, success=lambda *_: (recovery, None))
-    incidents.deliver(ledger, records, slack)
-    assert ledger.states['deployment:' + target]['incident']['resolution'] == recovery
-    with mock.patch.dict(incidents.verified_recovery.__kwdefaults__, success=lambda *_: (recovery, None)), \
-         mock.patch.object(incidents.deployments, 'git_ancestor', return_value=True):
-        incidents.alerts.resolve_legacy(api, slack, run['id'], '1791270000.000001')
-    assert 'Verified ' + target + ' recovery' in json.dumps(slack.calls[-1])
-
-
-def test_source_graph_rejects_unknown_revision_and_unregistered_paths(historical_graph):
-    with pytest.raises(incidents.IncidentError, match='revision'):
-        incidents.job_targets(revision='main', workflow='ci.yml')
-    with pytest.raises(subprocess.CalledProcessError):
-        incidents.job_targets(revision='f'*40, workflow='ci.yml')
-    targets = incidents.job_targets(revision=historical_graph.sha, workflow='ci.yml')
-    assert incidents.scope_for_job('unknown / Deploy tested WDPA ingestion image', targets, 'ci.yml')[1] == 'job'

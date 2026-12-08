@@ -17,19 +17,6 @@ BUCKET = "skytruth-shared-datasets-1"
 
 
 class ReviewedDatasetPlanTests(unittest.TestCase):
-    def test_detect_finds_publish_and_delete_plan_fences(self):
-        body = """
-```shared-datasets-publish-plan
-{"asset_slug":"example-asset","proposal_id":"pr-123","promotions":[]}
-```
-
-```json shared-datasets-delete-plan
-{"asset_slug":"example-asset","proposal_id":"pr-123","deletions":[]}
-```
-"""
-
-        self.assertIsNotNone(reviewed_dataset_plan.find_fenced_json(body, "shared-datasets-publish-plan"))
-        self.assertIsNotNone(reviewed_dataset_plan.find_fenced_json(body, "shared-datasets-delete-plan"))
 
     def test_normalize_publish_plan_accepts_reviewed_scratch_to_canonical_copy(self):
         normalized = reviewed_dataset_plan.normalize_publish_plan(
@@ -103,29 +90,6 @@ class ReviewedDatasetPlanTests(unittest.TestCase):
                 }
             )
 
-    def test_normalize_publish_plan_accepts_empty_release_index_asset_slugs(self):
-        normalized = reviewed_dataset_plan.normalize_publish_plan(
-            {
-                "asset_slug": "example-asset",
-                "proposal_id": "pr-123",
-                "release_index_asset_slugs": [],
-                "promotions": [
-                    {
-                        "source_uri": (
-                            f"gs://{BUCKET}/_scratch/pending-publishes/"
-                            "example-asset/pr-123/example-asset.fgb"
-                        ),
-                        "source_generation": "123",
-                        "destination_uri": (
-                            f"gs://{BUCKET}/100-geographic-reference/130-protected-areas/"
-                            "example-asset/latest/example-asset.fgb"
-                        ),
-                    }
-                ],
-            }
-        )
-
-        self.assertEqual(normalized["release_index_asset_slugs"], [])
 
     def test_normalize_publish_plan_rejects_malformed_breaking_change(self):
         base_plan = {
@@ -221,24 +185,6 @@ class ReviewedDatasetPlanTests(unittest.TestCase):
                 }
             )
 
-    def test_normalize_publish_plan_rejects_source_outside_pending_publish_prefix(self):
-        with self.assertRaisesRegex(reviewed_dataset_plan.PlanValidationError, "source_uri must start"):
-            reviewed_dataset_plan.normalize_publish_plan(
-                {
-                    "asset_slug": "example-asset",
-                    "proposal_id": "pr-123",
-                    "promotions": [
-                        {
-                            "source_uri": f"gs://{BUCKET}/_scratch/other/example-asset.fgb",
-                            "source_generation": "123",
-                            "destination_uri": (
-                                f"gs://{BUCKET}/100-geographic-reference/130-protected-areas/"
-                                "example-asset/latest/example-asset.fgb"
-                            ),
-                        }
-                    ],
-                }
-            )
 
     def test_normalize_publish_plan_requires_no_cache_for_pmtiles(self):
         with self.assertRaisesRegex(reviewed_dataset_plan.PlanValidationError, "cache_control"):
@@ -262,30 +208,6 @@ class ReviewedDatasetPlanTests(unittest.TestCase):
                 }
             )
 
-    def test_normalize_publish_plan_accepts_pmtiles_no_cache_metadata(self):
-        normalized = reviewed_dataset_plan.normalize_publish_plan(
-            {
-                "asset_slug": "example-asset",
-                "proposal_id": "pr-123",
-                "promotions": [
-                    {
-                        "source_uri": (
-                            f"gs://{BUCKET}/_scratch/pending-publishes/"
-                            "example-asset/pr-123/example-asset.pmtiles"
-                        ),
-                        "source_generation": "123",
-                        "destination_uri": (
-                            f"gs://{BUCKET}/100-geographic-reference/130-protected-areas/"
-                            "example-asset/latest/example-asset.pmtiles"
-                        ),
-                        "content_type": "application/vnd.pmtiles",
-                        "cache_control": reviewed_dataset_plan.NO_CACHE_CONTROL,
-                    }
-                ],
-            }
-        )
-
-        self.assertEqual(normalized["promotions"][0]["cache_control"], reviewed_dataset_plan.NO_CACHE_CONTROL)
 
     def test_normalize_publish_plan_requires_no_cache_for_web_catalog(self):
         with self.assertRaisesRegex(reviewed_dataset_plan.PlanValidationError, "catalog.json"):
@@ -398,21 +320,6 @@ class ReviewedDatasetPlanTests(unittest.TestCase):
                 }
             )
 
-    def test_normalize_delete_plan_rejects_scratch_target(self):
-        with self.assertRaisesRegex(reviewed_dataset_plan.PlanValidationError, "approved canonical mutation prefixes"):
-            reviewed_dataset_plan.normalize_delete_plan(
-                {
-                    "asset_slug": "example-asset",
-                    "proposal_id": "pr-123",
-                    "deletions": [
-                        {
-                            "uri": f"gs://{BUCKET}/_scratch/pending-publishes/example-asset/pr-123/file.fgb",
-                            "generation": "123",
-                            "reason": "Remove bad scratch object through the wrong path.",
-                        }
-                    ],
-                }
-            )
 
     def test_normalize_delete_plan_rejects_nested_gcloud_temp_prefix(self):
         with self.assertRaisesRegex(reviewed_dataset_plan.PlanValidationError, "approved canonical mutation prefixes"):

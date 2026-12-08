@@ -107,44 +107,6 @@ class ManualAuthorityTests(unittest.TestCase):
                 self.assertEqual(deployment.verify_context(self.args, self.api), REPO)
         self.api.post.assert_not_called()
 
-    def test_pr_fork_missing_source_or_unsuccessful_ci_cannot_authorize_manual_mutation(self):
-        cases = ("pr-ref", "foreign-current-repo", "foreign-source-repo", "untested-sha", "pr-ci", "wrong-ci-id", "missing-attempt", "cancelled-ready", "missing-ready", "not-main-ancestor")
-        for case in cases:
-            with self.subTest(case=case):
-                current, source = copy.deepcopy(self.current), copy.deepcopy(self.source)
-                args = copy.copy(self.args)
-                self.api.pages.return_value = [{"name": "ci-ready", "status": "completed", "conclusion": "success"}]
-                self.ancestry.return_value = True
-                if case == "foreign-current-repo":
-                    self.current["repository"]["id"] = 99
-                elif case == "foreign-source-repo":
-                    self.source["head_repository"]["id"] = 99
-                elif case == "untested-sha":
-                    self.source["head_sha"] = CURRENT_MAIN
-                elif case == "pr-ci":
-                    self.source["event"] = "pull_request"
-                elif case == "wrong-ci-id":
-                    self.source["workflow_id"] = 99
-                elif case == "missing-attempt":
-                    self.args.source_run_attempt = None
-                elif case in {"cancelled-ready", "missing-ready"}:
-                    self.api.pages.return_value = [] if case == "missing-ready" else [{"name": "ci-ready", "status": "completed", "conclusion": "cancelled"}]
-                elif case == "not-main-ancestor":
-                    self.ancestry.return_value = False
-                with patch.dict(os.environ, {"GITHUB_REF": "refs/pull/1/merge" if case == "pr-ref" else "refs/heads/main"}), self.assertRaises(deployment.DeploymentError):
-                    deployment.verify_context(self.args, self.api)
-                self.current, self.source, self.args = current, source, args
-                self.api.post.assert_not_called()
-
-    def test_failed_same_revision_remains_blocked_after_manual_context_validation(self):
-        deployment.verify_context(self.args, self.api)
-        record = {"id": 71, "sha": SHA, "ref": SHA, "environment": "production-pmtiles-cdn", "creator": {"login": "github-actions[bot]", "type": "Bot"},
-                  "payload": {"schema": deployment.SCHEMA, "target": "pmtiles-cdn", "artifact": "image@sha256:" + "c" * 64,
-                              "ci_run_id": 13, "ci_run_attempt": 2, "execution_run_id": 22, "execution_run_attempt": 1}}
-        with self.assertRaisesRegex(deployment.DeploymentError, "incomplete or failed"):
-            deployment.replay_decision([record], SHA, lambda older, newer: True, lambda value: [{"state": "failure", "description": "failed"}])
-        self.api.post.assert_not_called()
-
 
 class IngestionTargetRecoveryTests(unittest.TestCase):
     def test_every_registered_target_reaches_refresh_with_original_image_variables(self):

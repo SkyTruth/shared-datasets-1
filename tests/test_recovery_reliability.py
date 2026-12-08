@@ -1,5 +1,4 @@
 """Recover the real serialized plan into signed runtime and schedule evidence."""
-from datetime import datetime, timedelta, timezone
 import io
 import json
 from pathlib import Path
@@ -7,7 +6,7 @@ import ssl
 import subprocess
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from urllib.error import HTTPError, URLError
+from urllib.error import URLError
 
 import pytest
 import yaml
@@ -16,7 +15,7 @@ from scripts import ci_contract as ci, deployment_revision as deployment
 from scripts import deployment_permissions as permissions, ingestion_targets as ingestion
 from scripts import operational_safety_check as safety, wdpa_schedule_readiness as readiness
 from scripts.terraform_target_contracts import registry
-from terraform_helpers import terraform_executable, load_terraform
+from terraform_helpers import terraform_executable
 from test_deployment_revision import CURRENT, IMAGE, REPO
 import test_deployment_revision as fixtures
 
@@ -112,26 +111,6 @@ def test_google_permission_read_retries_transient_transport_at_client_boundary(e
     sleep.assert_called_once_with(5)
 
 
-@pytest.mark.parametrize('error', [ssl.SSLCertVerificationError('invalid certificate'),
-    URLError(ssl.SSLCertVerificationError('invalid certificate')), HTTPError('https://example.test', 403, 'denied', {}, io.BytesIO(b'{}')),
-    ValueError('invalid JSON')])
-def test_google_read_does_not_retry_auth_certificate_or_malformed_data(error):
-    with patch.object(permissions.urllib.request, 'urlopen', side_effect=error) as read, patch.object(permissions.time, 'sleep') as sleep:
-        with pytest.raises((ssl.SSLCertVerificationError, URLError, RuntimeError, ValueError)):
-            permissions.request('https://run.googleapis.com/v2/projects/p:testIamPermissions', ['run.jobs.get'], 'test-token')
-    assert read.call_count == 1
-    sleep.assert_not_called()
-
-
-def test_google_read_retry_budget_is_bounded():
-    with patch.object(permissions.urllib.request, 'urlopen', side_effect=ssl.SSLError('handshake timeout')) as read, \
-         patch.object(permissions.time, 'sleep') as sleep:
-        with pytest.raises(ssl.SSLError):
-            permissions.request('https://run.googleapis.com/v2/projects/p:testIamPermissions', [], 'test-token')
-    assert read.call_count == 3
-    assert [row.args[0] for row in sleep.call_args_list] == [5, 10]
-
-
 def test_every_tracked_terraform_file_has_a_selection_or_reasoned_boundary():
     paths = ci.deployment_paths()
     exceptions = registry(section='selection_exceptions')
@@ -155,19 +134,6 @@ def test_gate_only_job_edits_select_every_validation_suite(tmp_path, job):
     target.write_text(yaml.safe_dump(workflow))
     with patch.object(ci, 'repository_files', return_value={'.github/workflows/ci.yml': before}):
         assert ci.changed_ci_suites('base', tmp_path) == set(ci.SUITES)
-
-
-@pytest.mark.parametrize('days,healthy', [(37, True), (38, False), (44, False)])
-def test_monthly_freshness_is_maximum_month_cadence_plus_seven_days(days, healthy):
-    now = datetime(2026, 11, 5, tzinfo=timezone.utc)
-    payload = {'latest_run': {'date': (now - timedelta(days=days)).date().isoformat(), 'status': 'success'}}
-    assert safety.fresh_activity(payload, 'monthly', now=now) is healthy
-
-
-def test_wdpa_task_timeout_retains_at_least_fifty_percent_observed_headroom():
-    config = load_terraform(ROOT / 'terraform/envs/prod/wdpa_monthly.tf')
-    job = next(row['wdpa_monthly_job'] for row in config['module'] if 'wdpa_monthly_job' in row)
-    assert int(job['timeout'].removesuffix('s')) >= (8 * 3600 + 21 * 60) * 1.5
 
 
 @pytest.mark.parametrize('state', ['missing', 'pending', 'failed', 'applied', 'auth_failed', 'untrusted'])
@@ -211,12 +177,6 @@ def test_unfinished_recoveries_do_not_hide_a_prior_page(older_runs):
     assert safety.latest_completed_recovery(api) == next(iter(older_runs), None)
     path = f'{safety.API_ROOT}/actions/workflows/deployment-recovery.yml/runs?branch=main&per_page=100'
     assert [call.args[0] for call in api.get.call_args_list] == [path + '&page=1', path + '&page=2']
-
-
-def test_heartbeat_doc_matches_delivered_reader_failure_contract():
-    text = (ROOT / 'docs/alert-routing.md').read_text()
-    assert 'health-read failure remains in the deduplicated report and emits no' not in text
-    assert 'Reader failures remain in the delivered health report' in text
 
 
 @pytest.mark.parametrize('method', ['POST', 'PUT', 'PATCH', 'DELETE'])

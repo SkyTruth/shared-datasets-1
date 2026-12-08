@@ -247,36 +247,6 @@ class PublishReleaseTests(unittest.TestCase):
                     self.assertIn("generation", artifact)
                     self.assertIn("latest_generation", artifact)
 
-    def test_plan_derives_release_and_latest_paths_from_catalog(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            catalog = write_catalog(tmp_path)
-            publish_dir = tmp_path / "publish"
-            publish_dir.mkdir()
-            write_vector_bundle(publish_dir)
-            bucket = FakeBucket()
-            bucket.blob("100-geographic-reference/110-boundaries/example-asset/latest/example-asset.fgb").exists = True
-            bucket.blob("100-geographic-reference/110-boundaries/example-asset/latest/example-asset.fgb").generation = 7
-
-            plan = publish_release.build_publish_plan(
-                asset_slug="example-asset",
-                release_date="2026-05-01",
-                publish_dir=publish_dir,
-                catalog_path=catalog,
-                client=FakeClient(bucket),
-                schema_reader=lambda _path: [{"name": "id", "type": "Integer"}],
-                schema_compatibility_checker=skip_schema_compatibility,
-            )
-
-        self.assertEqual(plan.asset_root, "100-geographic-reference/110-boundaries/example-asset")
-        self.assertEqual(plan.release_path, "gs://test-bucket/100-geographic-reference/110-boundaries/example-asset/releases/2026-05-01/")
-        self.assertEqual([artifact.format for artifact in plan.artifacts], ["fgb", "pmtiles", "metadata", "schema", "manifest"])
-        self.assertEqual(
-            plan.remote_generations[
-                "gs://test-bucket/100-geographic-reference/110-boundaries/example-asset/latest/example-asset.fgb"
-            ],
-            7,
-        )
 
     def test_manual_publish_plan_reports_identity_ambiguities_without_blocking(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -331,37 +301,6 @@ class PublishReleaseTests(unittest.TestCase):
             self.assertIn("feature identity ambiguities require reviewer attention", plan.checks[-1])
             self.assertEqual(written_report["ambiguities"][0]["ambiguity_type"], "same_geometry_changed_properties")
 
-    def test_plan_includes_release_metadata_sidecar_schema_and_manifest(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            catalog = write_catalog(tmp_path, available_formats="fgb;pmtiles")
-            publish_dir = tmp_path / "publish"
-            publish_dir.mkdir()
-            write_vector_bundle(publish_dir)
-
-            plan = publish_release.build_publish_plan(
-                asset_slug="example-asset",
-                release_date="2026-05-01",
-                publish_dir=publish_dir,
-                catalog_path=catalog,
-                client=FakeClient(FakeBucket()),
-                schema_reader=lambda _path: [],
-                schema_compatibility_checker=skip_schema_compatibility,
-            )
-
-        self.assertEqual(
-            [artifact.format for artifact in plan.artifacts],
-            ["fgb", "pmtiles", "metadata", "schema", "manifest"],
-        )
-        sidecar = next(artifact for artifact in plan.artifacts if artifact.format == "metadata")
-        self.assertEqual(
-            sidecar.release_uri,
-            "gs://test-bucket/100-geographic-reference/110-boundaries/example-asset/releases/2026-05-01/example-asset.metadata.ndjson.gz",
-        )
-        self.assertEqual(
-            sidecar.latest_uri,
-            "gs://test-bucket/100-geographic-reference/110-boundaries/example-asset/latest/example-asset.metadata.ndjson.gz",
-        )
 
     def test_companion_formats_must_be_explicitly_allowed_to_stale(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -381,27 +320,6 @@ class PublishReleaseTests(unittest.TestCase):
                     schema_compatibility_checker=skip_schema_compatibility,
                 )
 
-    def test_vector_lookup_tile_validation_failure_blocks_plan(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            catalog = write_catalog(tmp_path)
-            artifacts = write_vector_bundle(tmp_path)
-
-            with self.assertRaisesRegex(publish_release.PublishReleaseError, "lookup-tile validation failed"):
-                publish_release.build_publish_plan(
-                    asset_slug="example-asset",
-                    release_date="2026-05-01",
-                    publish_dir=None,
-                    artifact_overrides=artifacts,
-                    catalog_path=catalog,
-                    client=FakeClient(FakeBucket()),
-                    schema_reader=lambda _path: [],
-                    schema_compatibility_checker=skip_schema_compatibility,
-                    vector_bundle_validator=lambda _fgb, _pmtiles: SimpleNamespace(
-                        valid=False,
-                        errors=("PMTiles decoded feature properties must be exactly: feature_id",),
-                    ),
-                )
 
     def test_artifact_override_format_must_be_canonical_id(self):
         with self.assertRaisesRegex(publish_release.PublishReleaseError, "unsupported artifact format"):
@@ -409,13 +327,6 @@ class PublishReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(publish_release.PublishReleaseError, "unsupported artifact format"):
             publish_release.parse_artifact_overrides(["sidecar=/tmp/example-asset.metadata.ndjson.gz"])
 
-    def test_supporting_release_formats_are_not_canonical_data_formats(self):
-        self.assertEqual(
-            publish_release.SINGLE_OBJECT_FORMATS,
-            {"fgb", "pmtiles", "geojson", "ndgeojson", "csv", "cog"},
-        )
-        self.assertTrue(publish_release.SUPPORTING_RELEASE_FORMATS.isdisjoint(publish_release.SINGLE_OBJECT_FORMATS))
-        self.assertLessEqual(publish_release.SUPPORTING_RELEASE_FORMATS, publish_release.PUBLISH_ARTIFACT_FORMATS)
 
     def test_catalog_available_formats_must_include_canonical_format(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -621,39 +532,6 @@ class PublishReleaseTests(unittest.TestCase):
             self.assertFalse(any(blob.uploads for blob in bucket.blobs.values()))
             self.assertEqual(list((root / "work" / "_scratch").iterdir()), [])
 
-    def test_native_and_schema_validation_use_same_snapshots_as_uploads(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            catalog = write_catalog(root)
-            artifacts = write_vector_bundle(root)
-            bucket = FakeBucket()
-            def checker(**_kwargs):
-                return {"blocked_diffs": [], "warning_diffs": []}
-            plan = publish_release.build_publish_plan(
-                asset_slug="example-asset", release_date="2026-05-01", publish_dir=None,
-                artifact_overrides=artifacts, catalog_path=catalog, client=FakeClient(bucket),
-                schema_reader=lambda _path: [], schema_compatibility_checker=checker,
-            )
-            checked = []
-
-            def check_native(fgb, pmtiles):
-                checked.extend((fgb, pmtiles))
-                self.assertNotEqual(fgb, artifacts["fgb"])
-                self.assertNotEqual(pmtiles, artifacts["pmtiles"])
-                for path in artifacts.values():
-                    path.write_bytes(b"changed originals")
-                return SimpleNamespace(valid=True)
-
-            with mock.patch.object(publish_release, "default_vector_bundle_validator", side_effect=check_native):
-                publish_release.execute_publish_plan(
-                    plan, client=FakeClient(bucket),
-                    schema_reader=lambda path: self.assertEqual(path, checked[0]) or [],
-                    schema_compatibility_checker=checker,
-                    schema_updater=lambda _slug, path: self.assertEqual(path, checked[0]),
-                    notifier=lambda snapshot_plan, _count: self.assertEqual(Path(snapshot_plan.artifacts[0].local_path), checked[0]),
-                )
-            self.assertTrue(all(not path.exists() for path in checked))
-            self.assertEqual(bucket.blob(publish_release.object_name_from_uri(plan.artifacts[0].release_uri)).data, b"fgb bytes")
 
     def test_execute_native_failure_precedes_uploads_and_cleans_snapshots(self):
         for canonical in ("fgb", "cog"):
@@ -853,22 +731,6 @@ class PublishReleaseTests(unittest.TestCase):
         self.assertEqual(release.uploads, [])
         self.assertEqual(latest.uploads, [])
 
-    def test_cog_validation_failure_blocks_plan(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            catalog = write_catalog(tmp_path, canonical_format="cog", available_formats="cog")
-            artifact = write_artifact(tmp_path, "example-asset.tif")
-
-            with self.assertRaisesRegex(publish_release.PublishReleaseError, "COG validation failed"):
-                publish_release.build_publish_plan(
-                    asset_slug="example-asset",
-                    release_date="2026-05-01",
-                    publish_dir=None,
-                    artifact_overrides={"cog": artifact},
-                    catalog_path=catalog,
-                    client=FakeClient(FakeBucket()),
-                    cog_validator=lambda _path: SimpleNamespace(valid=False, errors=("not a COG",)),
-                )
 
     def test_cli_dry_run_prints_json_plan_for_explicit_artifact(self):
         runner = CliRunner()

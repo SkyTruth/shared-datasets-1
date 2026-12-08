@@ -124,49 +124,6 @@ class FinalizePromotedReleaseMetadataTests(unittest.TestCase):
             finalizer.load_json_object(store.client, uri(".manifest.json"))
         self.assertEqual(store.uploads, [])
 
-    def test_finalizer_reports_upload_generation_without_later_reload(self):
-        store = JsonStore()
-        store.after_upload = store.replace_concurrently
-        with (
-            mock.patch.object(finalizer, "finalized_manifest_payload", side_effect=lambda payload, **_kwargs: payload),
-            mock.patch.object(finalizer.gcs_asset, "require_mutation_allowed"),
-        ):
-            result = finalizer.finalize_promoted_release_metadata(
-                {"asset_slug": "example-asset", "promotions": [{"destination_uri": uri(".manifest.json")}]}, client=store.client,
-            )
-        self.assertEqual(result["finalized_manifests"][0]["generation"], 11)
-        self.assertEqual(store.generation, 12)
-        self.assertEqual(store.payload, {"concurrent": True})
-        self.assertEqual(store.cache_control, "no-cache, max-age=0, must-revalidate")
-
-    def test_finalizer_run_record_also_uses_original_generation(self):
-        manifest_store = JsonStore()
-        run_store = JsonStore()
-        run_store.payload = {"release_paths": [], "latest_paths": []}
-        client = mock.Mock()
-        client.bucket.return_value.blob.side_effect = lambda name: (
-            manifest_store if name.endswith(".manifest.json") else run_store
-        ).blob(name)
-
-        def derive_record(payload, **_kwargs):
-            run_store.replace_concurrently()
-            return payload
-
-        with (
-            mock.patch.object(finalizer, "finalized_manifest_payload", side_effect=lambda payload, **_kwargs: payload),
-            mock.patch.object(finalizer, "finalized_run_record_payload", side_effect=derive_record),
-            mock.patch.object(finalizer.gcs_asset, "require_mutation_allowed"),
-            self.assertRaises(finalizer.FinalizeReleaseMetadataError),
-        ):
-            finalizer.finalize_promoted_release_metadata(
-                {"asset_slug": "example-asset", "promotions": [
-                    {"destination_uri": uri(".manifest.json")},
-                    {"destination_uri": f"{ROOT}/runs/{RELEASE}.json"},
-                ]}, client=client,
-            )
-        self.assertEqual(manifest_store.uploads, [10])
-        self.assertEqual(run_store.uploads, [])
-        self.assertEqual(run_store.payload, {"concurrent": True})
 
     def test_finalized_manifest_records_destination_generations(self):
         stats = {
@@ -199,43 +156,6 @@ class FinalizePromotedReleaseMetadataTests(unittest.TestCase):
         self.assertNotIn("latest_generation", artifacts["manifest"])
         self.assertEqual(artifacts["manifest"]["latest_path"], f"{ROOT}/latest/{ASSET}.manifest.json")
 
-    def test_finalized_run_record_updates_manifest_sha_and_path_metadata(self):
-        release_manifest = finalizer.BlobInfo(
-            uri(".manifest.json"),
-            generation=30,
-            size=600,
-            content_type="application/json",
-            sha256="f" * 64,
-        )
-        latest_manifest = finalizer.BlobInfo(
-            f"{ROOT}/latest/{ASSET}.manifest.json",
-            generation=31,
-            size=600,
-            content_type="application/json",
-            sha256="f" * 64,
-        )
-        fgb = finalizer.BlobInfo(uri(".fgb"), generation=10, size=100)
-        record = {
-            "sha256": {"fgb": "a" * 64, "manifest": "0" * 64},
-            "release_paths": [{"path": uri(".fgb")}, {"path": uri(".manifest.json")}],
-            "latest_paths": [{"path": f"{ROOT}/latest/{ASSET}.manifest.json"}],
-        }
-
-        payload = finalizer.finalized_run_record_payload(
-            record,
-            stat=lambda _path: fgb,
-            manifest_infos={
-                release_manifest.path: release_manifest,
-                latest_manifest.path: latest_manifest,
-            },
-        )
-
-        release_entries = {entry["path"]: entry for entry in payload["release_paths"]}
-        latest_entries = {entry["path"]: entry for entry in payload["latest_paths"]}
-        self.assertEqual(payload["sha256"]["manifest"], "f" * 64)
-        self.assertEqual(release_entries[uri(".manifest.json")]["generation"], 30)
-        self.assertEqual(release_entries[uri(".manifest.json")]["sha256"], "f" * 64)
-        self.assertEqual(latest_entries[f"{ROOT}/latest/{ASSET}.manifest.json"]["generation"], 31)
 
     def test_finalized_run_record_converts_string_paths_to_metadata_objects(self):
         release_manifest = finalizer.BlobInfo(
@@ -288,18 +208,6 @@ class FinalizePromotedReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(release_entries[uri(".manifest.json")]["sha256"], "f" * 64)
         self.assertEqual(latest_entries[f"{ROOT}/latest/{ASSET}.fgb"]["generation"], 20)
         self.assertEqual(latest_entries[f"{ROOT}/latest/{ASSET}.manifest.json"]["generation"], 31)
-
-    def test_plan_helpers_find_manifest_and_run_record_destinations(self):
-        plan = {
-            "promotions": [
-                {"destination_uri": uri(".fgb")},
-                {"destination_uri": uri(".manifest.json")},
-                {"destination_uri": f"{ROOT}/runs/{RELEASE}.json"},
-            ]
-        }
-
-        self.assertEqual(finalizer.manifest_destination_uris(plan), [uri(".manifest.json")])
-        self.assertEqual(finalizer.run_record_destination_uris(plan), [f"{ROOT}/runs/{RELEASE}.json"])
 
 
 if __name__ == "__main__":

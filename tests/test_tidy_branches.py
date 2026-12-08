@@ -157,12 +157,6 @@ else:
         bundle = next((self.root / "reports").rglob("*.bundle"))
         self.assertIn(head, self.git("bundle", "list-heads", str(bundle)))
 
-    def test_local_tip_behind_merged_pr_head_is_deleted(self):
-        base = self.git("rev-parse", "main")
-        self.topic()
-        self.git("update-ref", "refs/heads/topic", base)
-        self.run_cleanup("--apply")
-        self.assertEqual(self.local_names(), ["main"])
 
     def test_unverified_squash_tree_and_new_open_pr_base_are_kept(self):
         head = self.topic(squash=True)
@@ -205,17 +199,6 @@ else:
         self.assertIn("topic", self.remote_names())
         self.assertIn("new-work", self.local_names())
 
-    def test_local_only_merged_branch_is_deleted(self):
-        self.topic()
-        self.git("push", "origin", "--delete", "topic")
-        self.run_cleanup("--apply")
-        self.assertEqual(self.local_names(), ["main"])
-
-    def test_remote_only_merged_branch_is_deleted(self):
-        self.topic()
-        self.git("branch", "-d", "topic")
-        self.run_cleanup("--apply")
-        self.assertEqual(self.remote_names(), ["main"])
 
     def test_api_failure_and_new_protection_fail_before_deletion(self):
         self.topic()

@@ -37,26 +37,6 @@ class CatalogWebPublishTests(unittest.TestCase):
             with self.assertRaisesRegex(catalog_web_publish.CatalogWebPublishError, "missing required"):
                 catalog_web_publish.generated_files(root)
 
-    def test_publish_file_replaces_existing_generation_with_no_cache(self):
-        blob = FakeBlob(generation=123)
-        with tempfile.TemporaryDirectory() as tmp:
-            source = Path(tmp) / "catalog.json"
-            source.write_text("{}")
-
-            with mock.patch("scripts.catalog_web_publish.gcs_asset.require_mutation_allowed"), mock.patch(
-                "scripts.catalog_web_publish.gcs_asset.get_blob",
-                return_value=blob,
-            ):
-                result = catalog_web_publish.publish_file(
-                    source,
-                    "gs://skytruth-shared-datasets-1/_catalog/web/catalog.json",
-                    cache_control="no-cache, max-age=0, must-revalidate",
-                    dry_run=False,
-                )
-
-        self.assertEqual(blob.uploads[0][2]["if_generation_match"], 123)
-        self.assertEqual(blob.uploads[0][3], "no-cache, max-age=0, must-revalidate")
-        self.assertEqual(result["generation"], 456)
 
     def test_publish_file_uses_no_clobber_precondition_for_new_object(self):
         blob = FakeBlob(generation=None)

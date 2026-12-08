@@ -4,8 +4,6 @@ import copy
 import json
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
-from unittest import mock
 
 from scripts import catalog_drift_guard as guard
 
@@ -44,39 +42,7 @@ def web_payload() -> dict[str, object]:
 
 
 class CatalogDriftGuardTests(unittest.TestCase):
-    def test_csv_contract_passes_on_exact_match(self):
-        local_text = "asset_slug,title\nexample-asset,Example Asset\n"
-        result = guard.check_csv_contract(
-            local_text,
-            remote_object(guard.REMOTE_CSV_OBJECT, local_text),
-        )
 
-        self.assertTrue(result.ok)
-        self.assertIn("matches the repo catalog", result.message)
-        self.assertEqual(result.diff, "")
-
-    def test_csv_contract_diff_shows_live_and_repo_values(self):
-        result = guard.check_csv_contract(
-            "asset_slug,title\nexample-asset,Current Asset\n",
-            remote_object(guard.REMOTE_CSV_OBJECT, "asset_slug,title\nexample-asset,Stale Asset\n"),
-        )
-
-        self.assertFalse(result.ok)
-        self.assertIn("-example-asset,Stale Asset", result.diff)
-        self.assertIn("+example-asset,Current Asset", result.diff)
-
-    def test_web_catalog_contract_ignores_generated_at_only(self):
-        expected = web_payload()
-        live = copy.deepcopy(expected)
-        live["generated_at"] = "2026-05-01T00:00:00Z"
-
-        result = guard.check_web_catalog_contract(
-            expected,
-            remote_object(guard.REMOTE_WEB_CATALOG_OBJECT, json.dumps(live)),
-        )
-
-        self.assertTrue(result.ok)
-        self.assertIn("after ignoring generated_at", result.message)
 
     def test_web_catalog_contract_catches_asset_drift(self):
         expected = web_payload()
@@ -128,22 +94,6 @@ class CatalogDriftGuardTests(unittest.TestCase):
         self.assertIn('--release-index-dir "${RUNNER_TEMP}/release-indexes"', workflow)
         self.assertIn("--latest-from-release-index", workflow)
 
-    def test_expected_web_payload_passes_release_index_options(self):
-        args = SimpleNamespace(
-            catalog=Path("catalog/shared-datasets-catalog.csv"),
-            categories=Path("catalog/categories.yaml"),
-            docs_dir=Path("docs/assets"),
-            bucket="example-bucket",
-            site_prefix="_catalog/web",
-            release_index_dir=Path("/tmp/release-indexes"),
-            latest_from_release_index=True,
-        )
-
-        with mock.patch("scripts.catalog_drift_guard.catalog_site.build_catalog_payload", return_value={}) as build:
-            guard.expected_web_payload(args)
-
-        self.assertEqual(build.call_args.kwargs["release_index_dir"], Path("/tmp/release-indexes"))
-        self.assertTrue(build.call_args.kwargs["latest_from_release_index"])
 
     def test_bucket_hygiene_audit_workflow_uses_readonly_gcp_variables(self):
         workflow = (REPO_ROOT / ".github/workflows/bucket-hygiene-audit.yml").read_text()

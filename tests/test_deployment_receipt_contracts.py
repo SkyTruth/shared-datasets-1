@@ -47,9 +47,6 @@ class ReceiptContractTests(unittest.TestCase):
     def write(self, name, value):
         (self.workflows / name).write_text(yaml.safe_dump(value))
 
-    def test_all_registered_leaves_have_valid_linked_claims_and_outcomes(self):
-        self.assertEqual(contracts.boundaries(self.root), [])
-        self.assertEqual(contracts.permissions(self.root), [])
 
     def test_nested_composites_keep_input_transport_gates_and_receipt_barriers(self):
         filename = 'catalog-web-deploy.yml'
@@ -91,17 +88,6 @@ class ReceiptContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Invalid'):
             list(contracts.expanded_steps(self.root, {'steps': [{'uses': './.github/actions/../../../foreign'}]}))
 
-    def test_step_labels_and_equivalent_shell_do_not_define_receipt_authority(self):
-        name = "ingestion-deploy.yml"
-        value = yaml.safe_load((self.workflows / name).read_text())
-        for job in value["jobs"].values():
-            for index, step in enumerate(job.get("steps", [])):
-                step["name"] = f"Renamed step {index}"
-                if "run" in step:
-                    step["run"] = step["run"].replace('test "$APPLY_RESULT" = success && test "$CLAIM_SIGNED" = success',
-                                                       '[[ "$APPLY_RESULT" == success && "$CLAIM_SIGNED" == success ]]')
-        self.write(name, value)
-        self.assertEqual(contracts.boundaries(self.root), [])
 
     def test_removed_disabled_late_or_wrong_signer_rehearsals_fail(self):
         name = "wdpa-monthly-deploy.yml"

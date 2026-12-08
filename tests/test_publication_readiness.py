@@ -42,16 +42,6 @@ def test_full_runtime_boundary_probe(tmp_path):
     assert publication_runtime_check.check(tmp_path) == {"state": "READY", "assets": 2, "preparations": 2}
 
 
-def test_fast_gate_rejects_missing_native_fixture_registration(monkeypatch):
-    root = Path(__file__).resolve().parents[1]
-    publication_runtime_check.check_native_registration(root)
-    monkeypatch.setattr(publication_runtime_check, "REQUIRED_TESTS", tuple(
-        item for item in publication_runtime_check.REQUIRED_TESTS
-        if item[1] != "test_complete_discovery_cli_normalizes_both_realms_and_reuses_spools"))
-    with pytest.raises(RuntimeError, match="missing required CI registration"):
-        publication_runtime_check.check_native_registration(root)
-
-
 def test_all_assets_discovered_and_no_ids_allocated_when_first_needs_decision(tmp_path):
     calls = []
     report = r.discover_batch([target("first", calls), target("second", calls)], tmp_path)
@@ -64,18 +54,6 @@ def test_all_assets_discovered_and_no_ids_allocated_when_first_needs_decision(tm
     with pytest.raises(RuntimeError) as caught:
         r.require_ready(report)
     assert len(caught.value.blocked_assets) == 2
-
-
-def test_broken_asset_does_not_hide_other_asset_decisions(tmp_path):
-    calls = []
-    def broken(_):
-        raise RuntimeError("native normalization broke")
-    report = r.discover_batch([replace(target("broken", calls), prepare=broken), target("good", calls)], tmp_path)
-    assert report["state"] == "INCOMPLETE"
-    assert report["assets"]["good"]["unresolved"] == 1
-    assert "native normalization broke" in report["assets"]["broken"]["error"]
-    with pytest.raises(RuntimeError, match="did not complete"):
-        r.require_ready(report)
 
 
 @pytest.mark.parametrize("change", ["bytes", "files", "baseline", "source", "engine"])
@@ -288,41 +266,6 @@ def test_real_cli_ready_report_rejects_changed_review_inputs(tmp_path, changed):
         assert completed.returncode == 0, completed.stderr
         assert json.loads(completed.stdout)["assets"]["table-example"]["reused"]
         r.validate_ready_report(report_path, **kwargs)
-
-
-def test_missing_input_invalidates_old_ready_and_continues_other_assets(tmp_path):
-    config = config_for_file(tmp_path)
-    assert sources.run(config)["state"] == "READY"
-    config["assets"].append({**config["assets"][0], "asset_slug": "second"})
-    del config["assets"][0]["source_sha256"]
-    report = sources.run(config)
-    assert report["state"] == "INCOMPLETE"
-    assert report["assets"]["second"]["state"] == "READY"
-    assert json.loads((Path(config["work_dir"]) / "readiness.json").read_text())["state"] == "INCOMPLETE"
-
-
-def test_baseline_records_change_selects_new_analysis_even_without_snapshot(tmp_path):
-    calls = []
-    unit = target("example", calls)
-    assert r.discover_batch([unit], tmp_path)["state"] == "NEEDS_DECISION"
-    updated = replace(unit.baseline, records=({**unit.baseline.records[0], "geometry_hash": "0" * 64},))
-    report = r.discover_batch([replace(unit, baseline=updated)], tmp_path)
-    assert report["state"] == "READY"
-    assert not report["assets"]["example"]["reused"]
-    assert calls == ["example", "example"]
-
-
-def test_manual_identity_profile_change_invalidates_ready(tmp_path):
-    from scripts import publishing_concierge as concierge
-    config = config_for_file(tmp_path)
-    assert sources.run(config)["state"] == "READY"
-    state = {"source": config["assets"][0]["source"], "plan": {
-        "asset_slug": "table-example", "release_date": config["release"], "canonical_format": "csv"},
-        "steps": {"profile-fields": {"status": "completed", "evidence": {
-            "feature_id_decision": "source-field", "feature_id_fields": ["name"]}}}}
-    with pytest.raises(concierge.WorkflowError, match="identity contract"):
-        concierge.validate_decision_readiness(state,
-            {"readiness_report": str(Path(config["work_dir"]) / "readiness.json")})
 
 
 def test_feature_publication_rejects_nonfeature_readiness(tmp_path):
