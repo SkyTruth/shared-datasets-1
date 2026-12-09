@@ -3,7 +3,7 @@
 ## Validate before push
 
 1. Finish focused positive and refusal checks. Real releases require [publication readiness](publication-readiness.md); publication-code changes without a release require complete synthetic runtime/serialization batches and `uv run python scripts/publication_runtime_check.py`.
-2. Resolve prerequisites/overlaps with the [integration owner](agent-integration.md), fetch current main and complete any authorized base update. Run `uv run ruff check .` and focused positive/refusal tests for the affected producer, serialization and consumer boundaries. Fix failures, empty collection and unexpected relevant skips. Commit and push only when authorized.
+2. Resolve prerequisites/overlaps with the [integration owner](agent-integration.md), fetch current main and complete any authorized base update. Run `uv run ruff check .` and the existing positive/refusal tests for the affected producer, serialization and consumer boundaries; add a test only under the [test rules](../tests/AGENTS.md). Fix failures, empty collection and unexpected relevant skips. Commit and push only when authorized.
 3. GitHub independently selects and runs validation for the prospective merge. Its `ci-ready` result, exact-head acceptance and protected deployment proof remain authoritative. Local success cannot substitute for any of them. Full local preflight is optional, including before a first push or a validation-contract change; use it when reproducing hosted failures or testing a native environment locally.
 
 ## Reproduce full validation locally

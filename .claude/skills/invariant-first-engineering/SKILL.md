@@ -67,15 +67,17 @@ Do not add consumer-side repair for data that a producer owns unless the data al
 
 ## Boundary Regression Proof
 
-When fixing an observed failure, first reproduce it at the boundary that failed. Show that the regression fails against the old implementation and passes with the fix.
+When fixing an observed failure, first reproduce it at the boundary that failed. Show that the reproduction fails against the old implementation and passes with the fix.
+
+The reproduction is evidence for the PR body, not automatically a committed test. Run the existing tests for the changed module against the old implementation. If one fails, commit no new test. If none fails, extend the nearest existing test, or add one function, under [`tests/AGENTS.md`](../../../tests/AGENTS.md).
 
 Exercise the real producer entrypoint through its transport or persisted representation to the consumer. Examples include CLI output written to a workflow output file, a saved record reread after an API operation, a packaged SDK, or a container's actual entrypoint.
 
 Mocks may replace external services, but must not replace the serialization, comparison, command entrypoint, or consumer contract being tested.
 
-Include the relevant empty, single-item, and multiple-item cases. For provider and SDK contracts, cover legitimate representations and optional values supported by the actual dependency. For persisted state, include legitimate metadata changes as well as incompatible state.
+Include empty, single-item, and multiple-item cases only where they take different code paths. For provider and SDK contracts, cover legitimate representations and optional values supported by the actual dependency. For persisted state, include legitimate metadata changes as well as incompatible state.
 
-Retain negative controls proving that unauthorized inputs, corrupted state, and real validation failures remain rejected. A green broad suite does not substitute for proof at the changed boundary.
+Keep one negative control per distinct rejection path for unauthorized inputs, corrupted state, and real validation failures. A green broad suite does not substitute for proof at the changed boundary.
 
 ## Required Removal Pass
 
@@ -92,6 +94,7 @@ parallel representations of the same state
 boolean flags that encode invalid combinations
 wrappers that no longer centralize a real rule
 tests that assert graceful handling of impossible states
+tests added in this change that fail on no defect an existing test misses
 comments explaining branches that should not exist
 normalization repeated after a single canonical normalization point
 ```
@@ -132,6 +135,7 @@ Did this add a guard, fallback, catch, retry, optional path, duplicate branch, f
 Did it strengthen a producer or boundary?
 Did it reduce the number of representable states?
 Did it remove any now-impossible handling?
+Did it add a test? Which defect does only that test fail on?
 Is the diff net simpler, or did it only move complexity?
 Could the same fix be achieved by deleting code instead?
 ```

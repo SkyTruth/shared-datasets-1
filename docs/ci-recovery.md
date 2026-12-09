@@ -80,7 +80,7 @@ signed record with that digest; never guess it or rewrite historical evidence.
 
 | Failed boundary | Required next action |
 | --- | --- |
-| Reproducible code/test or serialization defect | Repair the producer/boundary and add a meaningful regression/negative control before full validation. |
+| Reproducible code/test or serialization defect | Repair the producer/boundary and reproduce the failure there before full validation. Commit a regression test only when no existing test fails on the defect ([test rules](../tests/AGENTS.md)). |
 | Missing prerequisite, denied IAM or unsupported scope | Repair the reviewed dependency/permission contract; another unchanged deployment cannot establish readiness. |
 | Transient read-only hosted validation outage | Refresh the live PR head and exact run/attempt; the owner may retry failed jobs at most twice, after 15 then 60 minutes or a longer provider interval. |
 | Same read-only outage after bounded retries | Stop identical retries until new provider recovery evidence appears; do not rebuild locally or manufacture a push to compensate. |
