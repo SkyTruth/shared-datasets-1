@@ -150,6 +150,7 @@ why they are safe to remove. Never broad-delete the shared temp root.
 | Reconcile Terraform state | [State reconciliation](docs/terraform-reconciliation.md#manual-state-only-reconciliation) |
 | Recover a failed deployment or incident | [recovery procedure](docs/ci-recovery.md) |
 | Complete validation before pushing | [CI preflight](docs/ci-preflight.md) |
+| Add, change, or remove a test; the test budget | [test rules](tests/AGENTS.md) |
 | Complete decision discovery before expensive builds or CI | [publication readiness](docs/publication-readiness.md) |
 | Concurrent agent ownership, prerequisites, and final integration | [agent integration](docs/agent-integration.md) |
 | Dataset README templates | [templates/](templates/) |
@@ -318,6 +319,27 @@ Infrastructure and security:
   identity. Any break-glass use must be called out with changed remote paths,
   generations, and rationale.
 
+Tests:
+
+- Read [tests/AGENTS.md](tests/AGENTS.md) before adding, changing, or removing
+  a test.
+- A check run to validate a change is not a test to commit. Put one-off
+  evidence in the PR body.
+- Commit a test only when you can name a product defect it fails on that no
+  existing test fails on. Extend an existing test before adding a function.
+- Each parametrize case must reach a product branch, or check a row of
+  production configuration, that no other case reaches or checks.
+- Do not commit tests of CI or test tooling, substring or regex assertions on
+  workflow, doc, or source text, replays of closed incidents, assertions on a
+  test's own stub, or tests that depend on wall-clock time, signals, or state
+  outside `tmp_path`.
+- Test files follow product modules. Do not add a test file for an incident, a
+  PR, or a review finding.
+- `.github/test-budget.json` caps the test-function count, and
+  `scripts/repo_guardrails.py check-static` enforces it in every hosted `tests`
+  job. Raising the cap needs one line per added test in the same PR body,
+  naming the defect only that test fails on.
+
 Git and history:
 
 - Before expensive artifact builds, full preflight, CI pushes, or merge/recovery
@@ -343,7 +365,8 @@ Git and history:
   do not download every production dataset just to validate source changes.
   Run `uv run python scripts/publication_runtime_check.py` before pushing.
   Finish focused positive/negative checks before freezing the final head, then
-  push that revision once when authorized. Read-only evidence
+  push that revision once when authorized. These checks are runs; commit a test
+  from one only under the Tests rules above. Read-only evidence
   updates do not need new commits or GHA runs. Existing production ownership,
   required checks and protected publication authority remain in force.
 - Treat the Git index and commit history as user-owned state.
@@ -385,7 +408,7 @@ Git and history:
   superseded work. Do not take over another chat without human authorization.
 - Before pushing, run `uv run ruff check .` and focused positive/negative checks
   for the changed boundaries. Fix failures, empty collection and unexpected
-  relevant skips. Commit and push only when authorized. GitHub `ci-ready`
+  relevant skips. Commit a test from these checks only under the Tests rules. Commit and push only when authorized. GitHub `ci-ready`
   independently validates the prospective merge and remains authoritative;
   full local preflight is an optional diagnostic, not a first-push gate.
 - To reproduce hosted validation locally, use
