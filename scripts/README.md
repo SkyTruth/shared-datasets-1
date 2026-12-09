@@ -121,6 +121,8 @@ offers a local canonical installation command. See the
 
 `local_wdpa_sample.py` replays the production conversion chain locally without a publisher; use the owning deploy skill and runtime limits. Interface: `uv run python scripts/local_wdpa_sample.py --help`.
 
+`test_audit/` measures which tests detect which product mutants, in a macOS sandbox without network or credentials, and selects removable tests or cases; follow the [test-suite-audit skill](../.claude/skills/test-suite-audit/SKILL.md). Interface: `uv run python -m scripts.test_audit --help`.
+
 `wdpa_processing_gate.py` validates complete monthly builds, independent source/output counts and matching compatibility inputs. The scheduled worker calls these checks before committing its staged descriptor and again before publication. `release_contracts.py --target wdpa-history` audits retained terminal evidence; the gate CLI and `wdpa_build_authorization.py` retain historical October authority checks; current monthly execution needs no approval plan. See the [WDPA runbook](../docs/wdpa-monthly-runbook.md).
 
 ## Shared libraries

@@ -92,6 +92,8 @@ fails when the count exceeds the cap, and every hosted `tests` job runs it.
 - Removing a test from an authorization, credential, IAM, signed-evidence, or
   publication-approval path needs explicit approval from `jonaraphael` in the
   PR.
+- The [test-suite-audit skill](../.claude/skills/test-suite-audit/SKILL.md)
+  runs these measurements and the sandbox; follow it for any removal PR.
 - `tests/fixtures/ci-selection-replay.json` records CI selections that depend
   on which test files exist. After deleting or renaming a test file, run
   `tests/test_declared_deployment_contracts.py::test_complete_historical_replay_preserves_selection`.
