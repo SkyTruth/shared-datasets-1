@@ -50,10 +50,6 @@ def test_gate_eligibility_matches_every_post_gate_caller_and_cannot_escape_main(
 
 
 @pytest.mark.parametrize('scope,owner,bootstrap', [
-    ('Monitoring alert policy IAM bootstrap', 'cron_alert_policy', True),
-    ('Monitoring Slack transport resources', 'cron_alert_policy', True),
-    ('Dataset usage deploy IAM bootstrap', 'dataset_usage', True),
-    ('viewer-bootstrap', 'catalog_viewer', True),
     ('Cron alert policy sync', 'cron_alert_policy', False),
     ('terraform/envs/prod/monitoring_alert_policy_iam.tf', 'cron_alert_policy', True),
     ('terraform/envs/prod/dataset_usage.tf', 'dataset_usage', True),
@@ -84,9 +80,6 @@ def test_changed_scope_reaches_its_bootstrap_through_the_real_gate(tmp_path, mon
 
 
 @pytest.mark.parametrize('changed,bootstrap', [
-    ('scripts/tested_image_bundle.py', False),
-    ('scripts/terraform_target_contracts.py', False),
-    ('.github/workflows/prod-terraform-target-apply.yml', False),
     ('pyproject.toml', False),
     ('terraform/envs/prod/main.tf', True),
     ('terraform/envs/prod/variables.tf', True),

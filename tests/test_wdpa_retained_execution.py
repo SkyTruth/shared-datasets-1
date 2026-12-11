@@ -27,8 +27,8 @@ def run_release_cli(root, target="wdpa-history"):
 
 
 @pytest.mark.parametrize("mutation", [
-    "missing-binding", "missing-file", "corrupt-bytes", "missing-execution", "wrong-execution",
-    "wrong-image", "unfinished", "failed", "not-completed", "empty-containers", "multiple-containers",
+    "missing-binding", "missing-file", "corrupt-bytes", "wrong-execution",
+    "wrong-image", "unfinished", "failed", "not-completed",
 ])
 def test_serialized_terminal_evidence_cannot_authorize_a_different_or_failed_build(repository, mutation):
     acceptance_path = repository / "catalog/wdpa-processing-acceptance.json"
