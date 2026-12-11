@@ -83,14 +83,7 @@ class ReusableTargetApplyWorkflowTests(unittest.TestCase):
         self.assertNotIn('Prepare tested Monitoring image and bot credential', shared_steps())
 
 
-@pytest.mark.parametrize('sync_name,item', [(name, item) for name, item in registry().items() if not item.get('deployment_hold') and name not in {
-    'Artifact Registry IAM sync', 'Monitoring alert policy IAM bootstrap', 'Monitoring Slack transport resources', 'Cron alert policy sync',
-    'Dataset usage deploy IAM bootstrap', 'Preview Terraform IAM bootstrap', 'Preview Terraform IAM sync', 'Preview published dataset reader',
-    'Production Terraform state reconciliation', 'Translation notice secret IAM bootstrap', 'Scheduled ingestion deploy IAM sync',
-    'Scratch cleanup IAM sync', 'WDPA validation retirement IAM bootstrap', 'WDPA validation retirement',
-    'Operational retirement IAM bootstrap', 'Operational retirement authority grant', 'Operational infrastructure retirement',
-    'Production Terraform state read IAM bootstrap', 'Artifact Registry writer binding sync', 'PR plan identity IAM bootstrap',
-}])
+@pytest.mark.parametrize('sync_name,item', [(name, item) for name, item in registry().items() if not item.get('deployment_hold')])
 def test_target_contract_reaches_actual_plan_and_allowlist_without_scope_drift(tmp_path, sync_name, item):
     inputs = {'sync_name': sync_name, 'caller_workflow': item['workflow']}
     environment = terraform_environment(tmp_path, inputs)
