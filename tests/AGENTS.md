@@ -61,12 +61,17 @@ executed, or two reviews found them duplicates of a kept test.
 ## Isolation
 
 - A test writes only under its `tmp_path`. Shared temp roots persist between
-  runs: on 2026-12-08, leftover checkpoint directories under
-  `$TMPDIR/shared-datasets-1/_scratch/publication-checkpoints/` made 48 e-AMLIS
-  tests fail or error on unmodified `main` on one machine.
+  runs, and parallel workers share them: on 2026-12-08, leftover checkpoint
+  directories under `$TMPDIR/shared-datasets-1/_scratch/publication-checkpoints/`
+  made 48 e-AMLIS tests fail or error on unmodified `main` on one machine.
+  `tests/conftest.py` gives every test its own checkpoint store, including
+  tests that replace `os.environ`.
 - A test never calls a real cloud, Slack, or GitHub endpoint. Local runs carry
-  the developer's credentials, which can be owner-level. Replace the service
-  client, not the serialization or command entrypoint under test.
+  the developer's credentials, which can be owner-level. `tests/conftest.py`
+  fails any test in which `google.auth.default` is called, and points
+  `GOOGLE_APPLICATION_CREDENTIALS` and `CLOUDSDK_CONFIG` at empty paths under
+  `tmp_path` for child processes. Replace the service client, not the
+  serialization or command entrypoint under test.
 - Hosted suites run `pytest -n 4 --max-worker-restart 0`, so tests run in
   parallel and in any order.
 
