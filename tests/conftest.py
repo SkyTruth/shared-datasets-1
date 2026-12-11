@@ -7,13 +7,16 @@ import pytest
 import yaml
 
 
-@pytest.fixture
-def no_ambient_credentials(monkeypatch):
+@pytest.fixture(autouse=True)
+def no_ambient_credentials(tmp_path, monkeypatch):
+    """No test discovers the developer's cloud credentials, in process or in a child process."""
     import google.auth
     from unittest.mock import Mock
 
     credentials = Mock(side_effect=AssertionError("unexpected ambient cloud credential discovery"))
     monkeypatch.setattr(google.auth, "default", credentials)
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(tmp_path / "no-credentials.json"))
+    monkeypatch.setenv("CLOUDSDK_CONFIG", str(tmp_path / "gcloud"))
     yield
     credentials.assert_not_called()
 
@@ -47,7 +50,12 @@ def parsed_policy_documents():
 
 @pytest.fixture(autouse=True)
 def publication_checkpoint_directory(tmp_path, monkeypatch):
-    monkeypatch.setenv("SHARED_DATASETS_CHECKPOINT_DIR", str(tmp_path / "checkpoints"))
+    """Each test owns its checkpoint store, including tests that replace os.environ."""
+    from ingestion.common import stage_checkpoints
+
+    root = tmp_path / "checkpoints"
+    monkeypatch.setenv("SHARED_DATASETS_CHECKPOINT_DIR", str(root))
+    monkeypatch.setattr(stage_checkpoints, "checkpoint_root", lambda: root)
 
 
 @pytest.fixture(scope="session")
