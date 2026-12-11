@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
 import json
 import re
@@ -20,6 +21,7 @@ from scripts.scheduled_job_contracts import NON_PUBLISHING_JOBS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CATALOG_PATH = "catalog/shared-datasets-catalog.csv"
+TEST_BUDGET_PATH = ".github/test-budget.json"
 ASSET_DOC_RE = re.compile(r"^docs/assets/([a-z0-9]+(?:-[a-z0-9]+)*)\.md$")
 STATUS_RENAME_COPY_RE = re.compile(r"^[RC]")
 
@@ -363,6 +365,30 @@ def check_ingestion_skip_tests(repo_root: Path) -> list[str]:
     return errors
 
 
+def count_test_functions(repo_root: Path) -> int:
+    """Count functions named test* at module or class level in tests/**/test_*.py."""
+    count = 0
+    for path in sorted((repo_root / "tests").rglob("test_*.py")):
+        pending = list(ast.parse(file_text(path), filename=str(path)).body)
+        while pending:
+            node = pending.pop()
+            if isinstance(node, ast.ClassDef):
+                pending.extend(node.body)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+                count += 1
+    return count
+
+
+def check_test_budget(repo_root: Path) -> list[str]:
+    cap = json.loads((repo_root / TEST_BUDGET_PATH).read_text(encoding="utf-8"))["max_test_functions"]
+    count = count_test_functions(repo_root)
+    if count <= cap:
+        return []
+    return [f"tests/ has {count} test functions and {TEST_BUDGET_PATH} allows {cap}. Remove tests, or raise "
+            "max_test_functions in the same PR with one line per added test naming the defect only it fails on "
+            "(tests/AGENTS.md)."]
+
+
 def check_secrets(repo_root: Path) -> list[str]:
     errors: list[str] = []
     result = run_git(["ls-files"], repo_root=repo_root)
@@ -595,7 +621,8 @@ def check_static(args: argparse.Namespace) -> list[str]:
     repo_root = args.repo_root.resolve()
     return [*check_ingestion_no_gcs_deletes(repo_root), *check_ingestion_skip_tests(repo_root),
             *check_secrets(repo_root), *check_terraform_static(repo_root),
-            *check_no_local_terraform_apply_guidance(repo_root), *check_workflow_boundaries(repo_root)]
+            *check_no_local_terraform_apply_guidance(repo_root), *check_workflow_boundaries(repo_root),
+            *check_test_budget(repo_root)]
 
 
 def report(errors: Iterable[str]) -> int:
