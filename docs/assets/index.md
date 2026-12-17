@@ -32,6 +32,7 @@
 | [IPIS DRC Artisanal Mining Sites](ipis-drc-artisanal-mining-sites.md) | 320-mining | active | public | `fgb;pmtiles` | `latest/ipis-drc-artisanal-mining-sites.fgb` |
 | [WRI Forest Atlas DRC Mining Permits](wri-forest-atlas-drc-mining-permits.md) | 320-mining | active | internal | `fgb;pmtiles` | `latest/wri-forest-atlas-drc-mining-permits.fgb` |
 | [Global Fishing Watch SAR Fixed Infrastructure](gfw-fixed-infrastructure.md) | 330-offshore-platforms | active | public | `fgb;pmtiles` | `latest/gfw-fixed-infrastructure.fgb` |
+| [IMO GISIS Ports and Oily Waste Reception](gisis-ports.md) | 340-transportation | active | internal | `fgb;pmtiles` | `latest/gisis-ports.fgb` |
 
 ## 400-events-observations
 
