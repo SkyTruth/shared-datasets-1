@@ -1,0 +1,237 @@
+{
+  "finalization_version": "finalize-promoted-release-v1",
+  "plan_version": 1,
+  "publish": {
+    "asset_slug": "gisis-ports",
+    "breaking_changes": [],
+    "promotions": [
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/octet-stream",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/releases/2026-12-17/gisis-ports.fgb",
+        "source_generation": "1797536830782364",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/releases/2026-12-17/gisis-ports.fgb"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/vnd.pmtiles",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/releases/2026-12-17/gisis-ports.pmtiles",
+        "source_generation": "1797536830838491",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/releases/2026-12-17/gisis-ports.pmtiles"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/x-ndjson",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/releases/2026-12-17/gisis-ports.metadata.ndjson.gz",
+        "source_generation": "1797536830864544",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/releases/2026-12-17/gisis-ports.metadata.ndjson.gz"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/json",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/releases/2026-12-17/gisis-ports.schema.json",
+        "source_generation": "1797536830500292",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/releases/2026-12-17/gisis-ports.schema.json"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/gzip",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/releases/2026-12-17/gisis-ports.metadata-translations.csv.gz",
+        "source_generation": "1797536830781318",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/releases/2026-12-17/gisis-ports.metadata-translations.csv.gz"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/x-ndjson",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/releases/2026-12-17/gisis-ports.metadata.es.ndjson.gz",
+        "source_generation": "1797536833331892",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/releases/2026-12-17/gisis-ports.metadata.es.ndjson.gz"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/x-ndjson",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/releases/2026-12-17/gisis-ports.metadata.fr.ndjson.gz",
+        "source_generation": "1797536833581108",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/releases/2026-12-17/gisis-ports.metadata.fr.ndjson.gz"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/x-ndjson",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/releases/2026-12-17/gisis-ports.metadata.id.ndjson.gz",
+        "source_generation": "1797536833661806",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/releases/2026-12-17/gisis-ports.metadata.id.ndjson.gz"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/x-ndjson",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/releases/2026-12-17/gisis-ports.metadata.pt.ndjson.gz",
+        "source_generation": "1797536833668119",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/releases/2026-12-17/gisis-ports.metadata.pt.ndjson.gz"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/x-ndjson",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/releases/2026-12-17/gisis-ports.metadata.pt_br.ndjson.gz",
+        "source_generation": "1797536833795404",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/releases/2026-12-17/gisis-ports.metadata.pt_br.ndjson.gz"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/x-ndjson",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/releases/2026-12-17/gisis-ports.metadata.sw.ndjson.gz",
+        "source_generation": "1797536835991793",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/releases/2026-12-17/gisis-ports.metadata.sw.ndjson.gz"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/json",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/releases/2026-12-17/gisis-ports.manifest.json",
+        "source_generation": "1797536836421410",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/releases/2026-12-17/gisis-ports.manifest.json"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/octet-stream",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/latest/gisis-ports.fgb",
+        "source_generation": "1797536836641230",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/latest/gisis-ports.fgb"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/vnd.pmtiles",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/latest/gisis-ports.pmtiles",
+        "source_generation": "1797536836882489",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/latest/gisis-ports.pmtiles"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/x-ndjson",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/latest/gisis-ports.metadata.ndjson.gz",
+        "source_generation": "1797536836952846",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/latest/gisis-ports.metadata.ndjson.gz"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/json",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/latest/gisis-ports.schema.json",
+        "source_generation": "1797536838656594",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/latest/gisis-ports.schema.json"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/gzip",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/latest/gisis-ports.metadata-translations.csv.gz",
+        "source_generation": "1797536839154698",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/latest/gisis-ports.metadata-translations.csv.gz"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/x-ndjson",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/latest/gisis-ports.metadata.es.ndjson.gz",
+        "source_generation": "1797536839351071",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/latest/gisis-ports.metadata.es.ndjson.gz"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/x-ndjson",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/latest/gisis-ports.metadata.fr.ndjson.gz",
+        "source_generation": "1797536839591674",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/latest/gisis-ports.metadata.fr.ndjson.gz"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/x-ndjson",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/latest/gisis-ports.metadata.id.ndjson.gz",
+        "source_generation": "1797536839747955",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/latest/gisis-ports.metadata.id.ndjson.gz"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/x-ndjson",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/latest/gisis-ports.metadata.pt.ndjson.gz",
+        "source_generation": "1797536841421028",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/latest/gisis-ports.metadata.pt.ndjson.gz"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/x-ndjson",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/latest/gisis-ports.metadata.pt_br.ndjson.gz",
+        "source_generation": "1797536841807072",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/latest/gisis-ports.metadata.pt_br.ndjson.gz"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/x-ndjson",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/latest/gisis-ports.metadata.sw.ndjson.gz",
+        "source_generation": "1797536842023992",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/latest/gisis-ports.metadata.sw.ndjson.gz"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "application/json",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/latest/gisis-ports.manifest.json",
+        "source_generation": "1797536842237944",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/latest/gisis-ports.manifest.json"
+      },
+      {
+        "cache_control": "no-cache, max-age=0, must-revalidate",
+        "compatibility_waiver": null,
+        "content_type": "text/markdown",
+        "destination_generation": "",
+        "destination_uri": "gs://skytruth-shared-datasets-1/300-infrastructure-industrial/340-transportation/gisis-ports/README.md",
+        "source_generation": "1797536842545171",
+        "source_uri": "gs://skytruth-shared-datasets-1/_scratch/pending-publishes/gisis-ports/gisis-ports-20261217-0bc40562/README.md"
+      }
+    ],
+    "proposal_id": "gisis-ports-20261217-0bc40562",
+    "release_index_asset_slugs": []
+  }
+}
