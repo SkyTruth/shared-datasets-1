@@ -285,46 +285,61 @@ assets; for assets with very large sidecars, load lazily on first interaction
 and keep the parsed map cached. `parseSharedDatasetMetadataRecords` is exported
 separately for callers that fetch sidecar text themselves.
 
-## Group search
+## Search feature metadata
 
-In 0.16.0, public layers can opt into a release-specific search file. Load it
-once per layer and reuse the result for both typing and clicks.
+Use the same record map for searches and map clicks. Fetch once per layer
+and reuse the map. Each query scans the requested properties locally,
+including any localized values.
 
 ```ts
-import {loadGroupSearch, resolveSharedDatasetLayer} from '@skytruth/shared-datasets'
+import {
+  fetchSharedDatasetMetadataRecords, resolveSharedDatasetLayer, searchMetadataRecords
+} from '@skytruth/shared-datasets';
 
-const layer = await resolveSharedDatasetLayer('iho-world-seas')
-const search = await loadGroupSearch(layer)
-if (search) {
-  const choices = search.query('Mediterranean')
-  const ids = new Set(choices.flatMap(c => c.groups.map(g => g.group_id)))
-  const onClick = (featureId: string) => search.byFeatureId(featureId)
+const layer = await resolveSharedDatasetLayer('marine-regions-eez');
+if (layer.sidecar?.url) {
+  const records = await fetchSharedDatasetMetadataRecords(layer.sidecar.url);
+  const hits = searchMetadataRecords(records, {
+    query: 'France',
+    fields: ['GEONAME', 'SOVEREIGN1', 'SOVEREIGN2', 'SOVEREIGN3'],
+    exactFields: ['MRGID', 'ISO_SOV1', 'ISO_SOV2', 'ISO_SOV3']
+  });
+  const sovereign = hits.filter(hit => hit.matches.some(
+    m => m.field.startsWith('SOVEREIGN') || m.field.startsWith('ISO_SOV')
+  ));
+  const exclusive = sovereign.filter(hit => hit.record.properties?.POL_TYPE === '200NM');
+  console.log(exclusive.map(hit => hit.record.properties?.MRGID));
 }
 ```
 
-- Direct choices have `kind: 'group'`, one group, and `matches` with a
-  `kind` and matched `value` for each label, alias, group ID or member ID.
-  Names use literal substring matching. IDs and country codes match exactly.
-  Queries ignore case and surrounding space and preserve accents.
-- A `sovereign` or `territory` choice has the matched value, available name
-  and code, and distinct groups. Keep these choices separate. An app can
-  display or select all groups with a given `polygon_type`. Deduplicate by
-  `group_id` across choices. A group exposes its label, aliases, feature IDs
-  and optional member IDs. A feature ID is a lookup key, never a default
-  group ID.
-- Blank and unmatched queries return `[]`. An unknown click returns
-  `undefined`. A public release without search returns `null`. Restricted
-  access rejects before download. A missing or corrupt advertised file rejects.
-  The SDK never retries a different release.
-- The loader reads the layer's captured index, even when the displayed
-  metadata is localized. It checks the canonical metadata generation and
-  SHA-256, the identity contract when present, and the size and SHA-256 of
-  the pinned search file. Options include `signal`, `fetchBytes`,
-  `maxCompressedBytes`, `maxExpandedBytes`, `bucketName` and `artifactBaseUrl`.
-  Pass the same bucket and artifact base overrides used to resolve the layer.
-- Save `assetSlug`, `release`, `metadataGeneration`, `searchGeneration` and
-  `identityContract` with selected group IDs. Check them before reusing a
-  selection. The existing portable snapshot format is unchanged.
+Provide at least one property and list each only once. `fields` match literal
+substrings and `exactFields` match whole values. Both ignore case and
+surrounding whitespace and preserve accents. Blank queries return `[]`.
+Each hit includes the `featureId`, original `record` and all `matches`.
+Each match gives the field name, trimmed text value and whether the whole
+value matched (`exact`). Features appear once each, in input order.
+For EEZs, a hit on `SOVEREIGN2` pairs with `ISO_SOV2`. Search `TERRITORY1`
+through `TERRITORY3` separately for territory choices.
+
+Grouping is optional. `groupMetadataRecords` maps a property value to all
+feature IDs sharing it, including features outside the search results. Both
+helpers use only nonblank strings and finite numbers from `record.properties`.
+Keys preserve case and leading zeros. For example, a WDPA Marine app can
+select the entire site when someone clicks one of its features.
+
+```ts
+import {
+  fetchSharedDatasetMetadataRecords, groupMetadataRecords, resolveSharedDatasetLayer
+} from '@skytruth/shared-datasets';
+
+const layer = await resolveSharedDatasetLayer('wdpa-marine', {version: '2026-12-01'});
+if (layer.sidecar?.url) {
+  const records = await fetchSharedDatasetMetadataRecords(layer.sidecar.url);
+  const sites = groupMetadataRecords(records, 'SITE_ID');
+  const site = records.get('254')?.properties?.SITE_ID;
+  if (site != null) console.log(sites.get(String(site).trim())); // ['254', '255'] for site 2068
+}
+```
 
 ## Metadata Artifact Helpers
 

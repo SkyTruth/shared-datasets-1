@@ -262,11 +262,9 @@ export const parseSharedDatasetMetadataRecords = (ndjsonText: string): Map<strin
   return records;
 };
 
-/** Internal transport shared by incremental NDJSON and single-document search. */
-export async function readArtifactText(
-  url: string, options: SharedDatasetMetadataRecordsOptions, accept: (text: string) => void,
-  label: 'Metadata' | 'Group search' = 'Metadata'
-) {
+/** Bounded download and incremental NDJSON decoding. Custom loaders must honor
+ * their supplied signal/budget; their returned bytes are checked again here. */
+export const fetchSharedDatasetMetadataRecords = async (url: string, options: SharedDatasetMetadataRecordsOptions = {}): Promise<Map<string, SharedDatasetMetadataRecord>> => {
   const limits = {...DEFAULT_METADATA_LIMITS};
   for (const key of Object.keys(limits) as (keyof typeof limits)[]) {
     const value = options[key] ?? limits[key];
@@ -280,48 +278,97 @@ export async function readArtifactText(
     buffer = await (options.fetchBytes ?? defaultFetchBytes)(url, {signal: options.signal, maxBytes: limits.maxCompressedBytes});
   } catch (error) {
     options.signal?.throwIfAborted();
-    if (label === 'Group search') throw error;
     throw new SharedDatasetCatalogResolutionError(`Unable to load shared dataset metadata sidecar: ${getErrorMessage(error)}`);
   }
   options.signal?.throwIfAborted();
   if (buffer.byteLength > limits.maxCompressedBytes) throw metadataBudgetError('maxCompressedBytes');
-  if (options.expectedSize != null && buffer.byteLength !== options.expectedSize) throw new SharedDatasetCatalogResolutionError(`${label} size mismatch`);
+  if (options.expectedSize != null && buffer.byteLength !== options.expectedSize) throw new SharedDatasetCatalogResolutionError('Metadata size mismatch');
   if (options.expectedSha256 != null) {
     const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buffer))].map(x => x.toString(16).padStart(2, '0')).join('');
-    if (hash !== options.expectedSha256) throw new SharedDatasetCatalogResolutionError(`${label} SHA-256 mismatch`);
+    if (hash !== options.expectedSha256) throw new SharedDatasetCatalogResolutionError('Metadata SHA-256 mismatch');
   }
   const bytes = new Uint8Array(buffer);
   const gzip = isGzipBytes(bytes);
-  if (options.requireGzip && !gzip) throw new SharedDatasetCatalogResolutionError(
-    label === 'Metadata' ? 'Captured metadata must be gzip NDJSON' : 'Group search must be gzip JSON'
-  );
+  if (options.requireGzip && !gzip) throw new SharedDatasetCatalogResolutionError('Captured metadata must be gzip NDJSON');
   let stream = new Blob([bytes]).stream();
   if (gzip) stream = stream.pipeThrough(new DecompressionStream('gzip'));
+  const records = new Map<string, SharedDatasetMetadataRecord>();
   const decoder = new TextDecoder('utf-8', {fatal: true});
-  let expanded = 0;
+  let expanded = 0, pending = '', line = 1;
   await readChunks(stream, options.signal, chunk => {
     expanded += chunk.byteLength;
     if (expanded > limits.maxExpandedBytes) throw metadataBudgetError('maxExpandedBytes');
-    accept(decoder.decode(chunk, {stream: true}));
-  });
-  accept(decoder.decode());
-}
-
-/** Bounded download and incremental NDJSON decoding. Custom loaders must honor
- * their supplied signal/budget; their returned bytes are checked again here. */
-export const fetchSharedDatasetMetadataRecords = async (url: string, options: SharedDatasetMetadataRecordsOptions = {}): Promise<Map<string, SharedDatasetMetadataRecord>> => {
-  const records = new Map<string, SharedDatasetMetadataRecord>();
-  const maxRecords = options.maxRecords ?? DEFAULT_METADATA_LIMITS.maxRecords;
-  let pending = '', line = 1;
-  await readArtifactText(url, options, text => {
-    pending += text;
+    pending += decoder.decode(chunk, {stream: true});
     let start = 0;
     for (let end = pending.indexOf('\n'); end >= 0; end = pending.indexOf('\n', start)) {
-      addMetadataRecord(pending.slice(start, end), line++, records, maxRecords);
+      addMetadataRecord(pending.slice(start, end), line++, records, limits.maxRecords);
       start = end + 1;
     }
     pending = pending.slice(start);
   });
-  addMetadataRecord(pending, line, records, maxRecords);
+  addMetadataRecord(pending + decoder.decode(), line, records, limits.maxRecords);
   return records;
 };
+
+type MetadataRecords = ReadonlyMap<string, SharedDatasetMetadataRecord>;
+
+export type SharedDatasetMetadataSearchOptions = {
+  query: string;
+  fields?: readonly string[];
+  exactFields?: readonly string[];
+};
+
+export type SharedDatasetMetadataHit = {
+  featureId: string;
+  record: SharedDatasetMetadataRecord;
+  matches: {field: string; value: string; exact: boolean}[];
+};
+
+function propertyText({properties}: SharedDatasetMetadataRecord, field: string): string {
+  if (!properties || !Object.hasOwn(properties, field)) return '';
+  const value = properties[field];
+  if (typeof value === 'string') return value.trim();
+  return typeof value === 'number' && Number.isFinite(value) ? String(value) : '';
+}
+
+const fold = (value: string) => value.normalize('NFC').toLowerCase();
+
+/** One hit per feature, in input order. A match is exact when the entire value matches. */
+export function searchMetadataRecords(
+  records: MetadataRecords,
+  {query, fields = [], exactFields = []}: SharedDatasetMetadataSearchOptions
+): SharedDatasetMetadataHit[] {
+  const columns = [...fields, ...exactFields];
+  if (!columns.length || columns.some(field => !field.trim()) || new Set(columns).size !== columns.length) {
+    throw new TypeError('Specify at least one nonblank field and list each field only once');
+  }
+  const term = fold(query.trim());
+  if (!term) return [];
+  const hits: SharedDatasetMetadataHit[] = [];
+  for (const [featureId, record] of records) {
+    const matches: SharedDatasetMetadataHit['matches'] = [];
+    for (const field of columns) {
+      const value = propertyText(record, field);
+      if (!value) continue;
+      const text = fold(value);
+      const exact = text === term;
+      if (exact || (text.includes(term) && !exactFields.includes(field))) matches.push({field, value, exact});
+    }
+    if (matches.length) hits.push({featureId, record, matches});
+  }
+  return hits;
+}
+
+/** Index all features by the caller's chosen property, preserving case and leading zeros. */
+export function groupMetadataRecords(records: MetadataRecords, field: string): Map<string, string[]> {
+  if (!field.trim()) throw new TypeError('Specify a nonblank grouping field');
+  const groups = new Map<string, string[]>();
+  for (const [featureId, record] of records) {
+    const key = propertyText(record, field);
+    if (!key) continue;
+    const members = groups.get(key);
+    if (members) members.push(featureId);
+    else groups.set(key, [featureId]);
+  }
+  return groups;
+}

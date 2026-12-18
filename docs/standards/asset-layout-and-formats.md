@@ -18,7 +18,6 @@ Only these canonical or supported formats are approved by default:
 | `csv_gzip` | `.metadata-translations.csv.gz` | Feature metadata translation sources only |
 | `csv` | `.csv` | Non-geometry tables only |
 | `metadata_sidecar_v1` | `.metadata.ndjson.gz` | Canonical feature metadata sidecar keyed by stable `feature_id` |
-| `search` | `.search.json.gz` | Optional supporting file for grouped search on public vector releases |
 | `release_schema_v1` | `.schema.json` | Release feature schema for sidecar/API field validation |
 | `release_manifest_v1` | `.manifest.json` | Release manifest tying source inputs, artifacts, checksums, IDs, validation, and index status policy |
 
@@ -249,7 +248,6 @@ Required release artifacts for vector releases:
 | `{asset-slug}.fgb` | Truth-preserving canonical vector artifact with full attributes, `feature_id`, `geometry_hash`, and `properties_hash`. |
 | `{asset-slug}.pmtiles` | Lightweight display artifact with geometry and `feature_id` only. |
 | `{asset-slug}.metadata.ndjson.gz` | Canonical durable metadata sidecar, one JSON object per `feature_id`, with top-level `feature_id`, `geometry_hash`, and `properties_hash`. |
-| `{asset-slug}.search.json.gz` | Optional derived groups, member IDs and search terms. Each canonical feature occurs in exactly one group. |
 | `{asset-slug}.metadata.{locale}.ndjson.gz` | Optional generated locale-specific metadata view. Same row shape as the canonical sidecar, with translated display values already materialized into `properties`. |
 | `{asset-slug}.metadata-translations.csv.gz` | Optional editable translation source keyed by `feature_id`, field name, locale, and source-value hash. |
 | `{asset-slug}.schema.json` | Field names, types, nullable fields, reserved fields, and projection allowlist. |
@@ -326,52 +324,6 @@ Catalog and app consumers must not fetch or merge a translation overlay. A
 browser or resolver requests one metadata sidecar for the active locale; if the
 localized sidecar is absent, the resolver returns the canonical
 `{asset-slug}.metadata.ndjson.gz` fallback.
-
-### Optional grouped search
-
-The producer reads `feature_metadata.group_search` in the asset document.
-EEZ and IHO use `MRGID`, WDPA Marine uses `SITE_ID` and exact member
-`SITE_PID`, and coral uses `METADATA_I`. This declaration does not enable
-publication automatically. A group uses its members' consistent primary
-name or a stable label based on the group ID. Alternate names remain
-searchable. The declarations exclude the placeholder names `Unnamed` for
-WDPA and `Not Reported` and `0` for coral.
-EEZ sovereign and territory names stay paired with their codes
-by numbered slot. The catalog's general search fields are independent.
-
-To build locally, set `BUNDLE` to the prepared vector bundle, `release` to
-the bundle date and `OUT` to a working directory. Omit both optional flags
-on the last line to generate only the search file.
-
-```bash
-slug=global-coral-reefs
-uv run python -m ingestion.common.group_search \
-  --metadata "$BUNDLE/$slug.metadata.ndjson.gz" \
-  --manifest "$BUNDLE/$slug.manifest.json" --output-dir "$OUT" \
-  --prepare --run-record "$BUNDLE/$release.json"
-```
-
-Start with a local success record for this release, before adding search.
-Set `schema_version` to 1, `asset_slug`, `status` to `success`, `run_date` to
-the preparation day (UTC), `release_date` to the bundle date and `row_count`
-to the validated feature count. List the ordinary dated objects in
-`release_paths` with their paths and SHA-256 values, including the canonical
-metadata digest. The finalizer supplies generations and the manifest digest.
-`--prepare` writes a manifest copy with the search entry. With `--run-record`
-it also writes `{release}.json` with the search path and digest. Include
-the prepared manifest, dated search, canonical metadata and run record in the
-same reviewed manual release along with the ordinary bundle. Any latest
-search copy must match the dated bytes. Use `application/gzip` without
-`Content-Encoding`. No search file is required for existing releases.
-
-The compressed UTF-8 JSON object contains `schema_version: 1`, `asset_slug`,
-`release`, `group_by`, `kind`, `metadata_sha256`, optional `identity_contract`
-and sorted `groups`. The digest covers the compressed canonical metadata.
-The finalized run records both storage generations. The release index
-publishes the search path, size, SHA-256, generation and `metadata_generation`
-only for a public asset with a matching pair. Rebuilds withhold unpaired
-files and those whose generations have changed. Consumers use the dated
-entry via the [TypeScript SDK](../../api/typescript/README.md#group-search).
 
 ## Reviewed Publish Plan Retries
 

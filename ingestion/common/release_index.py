@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import json
-import logging
 import re
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -13,7 +12,6 @@ from typing import Any, Callable
 from google.api_core.exceptions import NotFound, PreconditionFailed
 
 from ingestion.common import translation_source as translation_csv
-from ingestion.common.group_search import SUFFIX as SEARCH_SUFFIX
 
 SCHEMA_VERSION = 1
 RELEASE_INDEX_PREFIX = "_catalog/releases"
@@ -22,7 +20,6 @@ INDEX_LOAD_STATUS = "Firestore metadata serving is inactive"
 INDEX_STATUS_MODE = "inactive_firestore_serving"
 
 FORMAT_EXTENSIONS = {
-    SEARCH_SUFFIX: "search",
     ".metadata.ndjson.gz": "metadata",
     ".schema.json": "schema",
     ".manifest.json": "manifest",
@@ -189,7 +186,7 @@ def blob_file_entry(
     path = path_from_info(value)
     if not path:
         raise ReleaseIndexError("release path entry is missing path")
-    format_name = "search" if path.lower().endswith(SEARCH_SUFFIX) else str(value.get("format") or infer_format(path))
+    format_name = str(value.get("format") or infer_format(path))
     entry: dict[str, Any] = {
         "path": path,
         "format": format_name,
@@ -280,37 +277,6 @@ def canonical_metadata_file(files: list[dict[str, Any]]) -> dict[str, Any] | Non
             continue
         return file_entry
     return None
-
-
-def _search_pair(files: list[dict[str, Any]], slug: str, date: str) -> tuple[dict, dict]:
-    """Only a finalized run can attest to both sides of this join."""
-    searches = [f for f in files if f["format"] == "search"]
-    sources = [f for f in files if f["format"] == "metadata" and not f.get("locale")]
-    if len(searches) != 1 or len(sources) != 1:
-        raise ReleaseIndexError("search requires one search file and one canonical metadata file")
-    search, source = searches[0], sources[0]
-    base = source["path"].removesuffix(".metadata.ndjson.gz")
-    if (not slug or not base.endswith(f"/{slug}/releases/{date}/{slug}") or source["path"] != base + ".metadata.ndjson.gz"
-            or search["path"] != base + SEARCH_SUFFIX):
-        raise ReleaseIndexError("search and canonical metadata must belong to the same asset release")
-    for entry in (source, search):
-        if (not entry.get("sha256") or type(entry.get("size")) is not int or entry["size"] <= 0
-                or not re.fullmatch(r"[1-9][0-9]*", str(entry.get("generation")))):
-            raise ReleaseIndexError(f"search requires generation, size and SHA-256 for {entry['path']}")
-    return search, source
-
-
-def _unrecorded_files(entries: list[dict[str, Any]], seen: set[str]) -> list[dict[str, Any]]:
-    """Blob listings can discover ordinary files but cannot establish search membership."""
-    files = []
-    for entry in entries:
-        if entry["path"] in seen:
-            continue
-        if entry["format"] == "search":
-            logging.warning("Withholding unpaired search file %s", entry["path"])
-        else:
-            files.append(entry)
-    return files
 
 
 def release_file_for_format(files: list[dict[str, Any]], format_name: str) -> dict[str, Any] | None:
@@ -418,7 +384,6 @@ def release_entry_from_record(
     record: dict[str, Any],
     *,
     run_record_info: dict[str, Any] | None = None,
-    access_tier: str | None = None,
 ) -> dict[str, Any]:
     if record.get("schema_version") != SCHEMA_VERSION:
         raise ReleaseIndexError(f"unsupported run record schema_version: {record.get('schema_version')!r}")
@@ -430,11 +395,6 @@ def release_entry_from_record(
     if not release_date:
         raise ReleaseIndexError("successful run record is missing release_date")
     files = files_from_run_record(record)
-    if any(f["format"] == "search" for f in files):
-        if access_tier != "public":
-            raise ReleaseIndexError("search is only available for public assets")
-        search, source = _search_pair(files, record.get("asset_slug"), release_date)
-        search["metadata_generation"] = str(source["generation"])
     entry = {
         "date": release_date,
         "release_path": str(record.get("release_path") or ""),
@@ -471,8 +431,6 @@ def merge_successful_release(
     release_date = release_entry.get("date")
     if not release_date:
         raise ReleaseIndexError("release entry is missing date")
-    if any(f.get("format") == "search" for f in release_entry.get("files", [])):
-        _search_pair(release_entry["files"], index["asset_slug"], release_date)
     releases = [
         copy.deepcopy(item)
         for item in merged.get("releases", [])
@@ -504,9 +462,8 @@ def record_successful_release(
     record: dict[str, Any],
     *,
     run_record_info: dict[str, Any] | None = None,
-    access_tier: str | None = None,
 ) -> dict[str, Any]:
-    release_entry = release_entry_from_record(record, run_record_info=run_record_info, access_tier=access_tier)
+    release_entry = release_entry_from_record(record, run_record_info=run_record_info)
     latest_run = run_entry_from_record(record, run_record_info=run_record_info)
 
     def updater(index: dict[str, Any]) -> dict[str, Any]:
@@ -576,7 +533,6 @@ def build_index_from_records(
     *,
     asset_slug: str,
     records: list[tuple[dict[str, Any], dict[str, Any] | None]],
-    access_tier: str | None = None,
 ) -> dict[str, Any]:
     index = empty_release_index(asset_slug)
     latest_run: dict[str, Any] | None = None
@@ -587,7 +543,7 @@ def build_index_from_records(
         if record.get("status") == "success":
             index = merge_successful_release(
                 index,
-                release_entry_from_record(record, run_record_info=run_record_info, access_tier=access_tier),
+                release_entry_from_record(record, run_record_info=run_record_info),
                 latest_run=run_entry,
             )
     if latest_run:
@@ -649,23 +605,7 @@ def rebuild_index_from_bucket(bucket: Any, row: dict[str, str]) -> dict[str, Any
             if record.get("release_paths"):
                 merged_release_paths = []
                 seen_release_paths = set()
-                recorded = files_from_run_record(record)
-                if any(f["format"] == "search" for f in recorded):
-                    # Merging live fields first could pair an old digest with a new generation.
-                    try:
-                        if row.get("access_tier") != "public" or record.get("asset_slug") != asset_slug:
-                            raise ReleaseIndexError("missing matching public asset")
-                        for member in _search_pair(recorded, asset_slug, run_date):
-                            live = release_entry_by_path.get(member["path"])
-                            if (not live or str(live["generation"]) != str(member["generation"])
-                                    or live["size"] != member["size"]
-                                    or (live.get("sha256") and live["sha256"] != member["sha256"])):
-                                raise ReleaseIndexError(f"changed or missing {member['path']}")
-                    except ReleaseIndexError as exc:
-                        logging.warning("Withholding search for %s/%s: %s", asset_slug, run_date, exc)
-                        seen_release_paths.update(f["path"] for f in recorded if f["format"] == "search")
-                        recorded = [f for f in recorded if f["format"] != "search"]
-                for file_entry in recorded:
+                for file_entry in files_from_run_record(record):
                     path = file_entry["path"]
                     blob_entry = release_entry_by_path.get(path, {})
                     if (
@@ -677,10 +617,12 @@ def rebuild_index_from_bucket(bucket: Any, row: dict[str, str]) -> dict[str, Any
                         raise ReleaseIndexError(f"conflicting SHA-256 declarations for {path}")
                     merged_release_paths.append({**file_entry, **blob_entry})
                     seen_release_paths.add(path)
-                merged_release_paths.extend(_unrecorded_files(release_entries, seen_release_paths))
+                merged_release_paths.extend(
+                    entry for entry in release_entries if entry.get("path") not in seen_release_paths
+                )
                 record["release_paths"] = merged_release_paths
             else:
-                record["release_paths"] = _unrecorded_files(release_entries, set())
+                record["release_paths"] = release_entries
             # Checksums were reconciled before any live generation updates.
             # The resolved path entries now own the indexed object identities.
             record.pop("sha256", None)
@@ -698,7 +640,7 @@ def rebuild_index_from_bucket(bucket: Any, row: dict[str, str]) -> dict[str, Any
     for release_date, blobs in releases_by_date.items():
         if release_date in successful_run_dates:
             continue
-        release_entries = _unrecorded_files(release_file_entries_from_blobs(bucket.name, blobs), set())
+        release_entries = release_file_entries_from_blobs(bucket.name, blobs)
         if canonical_format and not has_canonical_release_file(release_entries, canonical_format):
             continue
         records.append(
@@ -714,4 +656,4 @@ def rebuild_index_from_bucket(bucket: Any, row: dict[str, str]) -> dict[str, Any
                 None,
             )
         )
-    return build_index_from_records(asset_slug=asset_slug, records=records, access_tier=row.get("access_tier"))
+    return build_index_from_records(asset_slug=asset_slug, records=records)

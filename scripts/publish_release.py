@@ -17,7 +17,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 from google.api_core.exceptions import NotFound, PreconditionFailed
 
-from ingestion.common import group_search, release_index
+from ingestion.common import release_index
 from ingestion.common.runtime import content_type_for
 from scripts import catalog_csv
 from ingestion.common import release_feature_model
@@ -27,9 +27,9 @@ from scripts.raster_asset import validate_cog
 
 SINGLE_OBJECT_FORMATS = {"fgb", "pmtiles", "geojson", "ndgeojson", "csv", "cog"}
 DATA_OBJECT_FORMATS = SINGLE_OBJECT_FORMATS
-SUPPORTING_RELEASE_FORMAT_ORDER = ("metadata", "search", "schema", "manifest")
-SUPPORTING_RELEASE_FORMATS = set(SUPPORTING_RELEASE_FORMAT_ORDER)
+SUPPORTING_RELEASE_FORMATS = {"metadata", "schema", "manifest"}
 PUBLISH_ARTIFACT_FORMATS = SINGLE_OBJECT_FORMATS | SUPPORTING_RELEASE_FORMATS
+SUPPORTING_RELEASE_FORMAT_ORDER = ("metadata", "schema", "manifest")
 VECTOR_CANONICAL_FORMATS = {"fgb", "geojson", "ndgeojson"}
 REQUIRED_VECTOR_BUNDLE_FORMATS = ("fgb", "pmtiles", "metadata", "schema", "manifest")
 FORMAT_EXTENSIONS = {
@@ -40,7 +40,6 @@ FORMAT_EXTENSIONS = {
     "csv": ".csv",
     "cog": ".tif",
     "metadata": ".metadata.ndjson.gz",
-    "search": group_search.SUFFIX,
     "schema": ".schema.json",
     "manifest": ".manifest.json",
 }
@@ -92,7 +91,6 @@ class PublishPlan:
     schema_compatibility: dict[str, Any] | None = None
     compatibility_waiver: dict[str, Any] | None = None
     identity_ambiguity_report: dict[str, Any] | None = None
-    access_tier: str | None = None
 
 
 @dataclass(frozen=True)
@@ -195,8 +193,6 @@ def build_publish_plan(
     if canonical_format not in local_artifacts:
         raise PublishReleaseError(f"canonical artifact is required: {canonical_format}")
     vector_release = canonical_format in VECTOR_CANONICAL_FORMATS
-    if "search" in local_artifacts and (not vector_release or row.get("access_tier") != "public"):
-        raise PublishReleaseError("search requires a public vector asset")
     if vector_release:
         missing_bundle = [format_name for format_name in REQUIRED_VECTOR_BUNDLE_FORMATS if format_name not in local_artifacts]
         if missing_bundle:
@@ -286,17 +282,18 @@ def build_publish_plan(
                 latest_uri=latest_uri,
                 size=local_path.stat().st_size,
                 sha256=sha256_file(local_path),
-                content_type=group_search.CONTENT_TYPE if format_name == "search" else content_type_for(local_path),
+                content_type=content_type_for(local_path),
             )
         )
     if vector_release:
-        manifest = validate_vector_release_bundle(
+        validate_vector_release_bundle(
             asset_slug=asset_slug,
             release=release.isoformat(),
             artifacts=artifacts,
             vector_bundle_validator=vector_bundle_validator,
         )
         if locales:
+            manifest = load_json_artifact(local_artifacts["manifest"], label="release manifest")
             release_feature_model.validate_translation_bundle_manifest(manifest, locales)
             by_path = {entry["path"]: entry for entry in manifest["artifacts"]}
             for artifact in artifacts:
@@ -353,7 +350,6 @@ def build_publish_plan(
         metadata_uploads=metadata_uploads,
         remote_generations=latest_generations,
         checks=tuple(checks),
-        access_tier=row.get("access_tier"),
         schema_compatibility=schema_compatibility,
         compatibility_waiver=compatibility_waiver_payload,
         identity_ambiguity_report=identity_ambiguity_report,
@@ -446,20 +442,13 @@ def _execute_frozen_publish_plan(
     if source_version:
         metadata["source_version"] = source_version
 
-    search_contract = None
     canonical_artifact = next((artifact for artifact in plan.artifacts if artifact.format == plan.canonical_format), None)
     if plan.canonical_format in VECTOR_CANONICAL_FORMATS:
-        manifest = validate_vector_release_bundle(
+        validate_vector_release_bundle(
             asset_slug=plan.asset_slug,
             release=plan.release_date,
             artifacts=plan.artifacts,
         )
-        if any(a.format == "search" for a in plan.artifacts):
-            expected = manifest["validation"]["feature_count"]
-            if row_count is not None and row_count != expected:
-                raise PublishReleaseError("row count differs from search membership")
-            row_count = expected
-            search_contract = manifest["identity"].get("contract_id")
     for artifact in plan.artifacts:
         if artifact.format == "cog":
             require_valid_cog(Path(artifact.local_path), validator=validate_cog)
@@ -569,8 +558,6 @@ def _execute_frozen_publish_plan(
         row_count=row_count,
         notes=notes,
     )
-    if search_contract:
-        run_record_payload["identity_contract"] = search_contract
     run_record = write_run_record(
         bucket=bucket,
         plan=plan,
@@ -582,7 +569,6 @@ def _execute_frozen_publish_plan(
             plan.asset_slug,
             run_record_payload,
             run_record_info=run_record,
-            access_tier=plan.access_tier,
         )
         run_record["release_index"] = release_index_info
     except Exception as exc:  # noqa: BLE001 - data was already published; report metadata repair separately
@@ -763,7 +749,7 @@ def validate_vector_release_bundle(
     release: str,
     artifacts: Iterable[PublishArtifact],
     vector_bundle_validator: Callable[[Path, Path], Any] | None = None,
-) -> dict[str, Any]:
+) -> None:
     by_format = artifact_by_format(artifacts)
     missing = [format_name for format_name in REQUIRED_VECTOR_BUNDLE_FORMATS if format_name not in by_format]
     if missing:
@@ -771,6 +757,15 @@ def validate_vector_release_bundle(
     metadata_path = Path(by_format["metadata"].local_path)
     schema_path = Path(by_format["schema"].local_path)
     manifest_path = Path(by_format["manifest"].local_path)
+    validation = release_feature_model.validate_sidecar_records(
+        release_feature_model.read_metadata_sidecar(metadata_path),
+        expected_asset_slug=asset_slug,
+        expected_release=release,
+    )
+    if not validation.valid:
+        raise PublishReleaseError("metadata sidecar validation failed: " + "; ".join(validation.errors))
+    if validation.feature_count <= 0:
+        raise PublishReleaseError("metadata sidecar must contain at least one record")
     schema = load_json_artifact(schema_path, label="release schema")
     release_feature_model.validate_release_schema(schema, expected_asset_slug=asset_slug, expected_release=release)
     manifest = load_json_artifact(manifest_path, label="release manifest")
@@ -780,26 +775,7 @@ def validate_vector_release_bundle(
         expected_release=release,
         require_generations=False,
     )
-    if ("search" in by_format) != ("search" in manifest_artifacts):
-        raise PublishReleaseError("manifest and local search artifact must agree")
-    formats = REQUIRED_VECTOR_BUNDLE_FORMATS
-    if "search" in by_format:
-        formats += ("search",)
-        try:
-            group_search.verify_search(metadata_path.read_bytes(), manifest, Path(by_format["search"].local_path).read_bytes())
-        except ValueError as exc:
-            raise PublishReleaseError(f"invalid group search: {exc}") from exc
-    else:
-        validation = release_feature_model.validate_sidecar_records(
-            release_feature_model.read_metadata_sidecar(metadata_path),
-            expected_asset_slug=asset_slug,
-            expected_release=release,
-        )
-        if not validation.valid:
-            raise PublishReleaseError("metadata sidecar validation failed: " + "; ".join(validation.errors))
-        if validation.feature_count <= 0:
-            raise PublishReleaseError("metadata sidecar must contain at least one record")
-    for format_name in formats:
+    for format_name in REQUIRED_VECTOR_BUNDLE_FORMATS:
         artifact = by_format[format_name]
         manifest_artifact = manifest_artifacts[format_name]
         if manifest_artifact.get("path") != artifact.release_uri:
@@ -818,7 +794,6 @@ def validate_vector_release_bundle(
     if result is not None and getattr(result, "valid", True) is False:
         errors = ", ".join(getattr(result, "errors", ()) or ("unknown validation error",))
         raise PublishReleaseError(f"vector release lookup-tile validation failed: {errors}")
-    return manifest
 
 
 def default_vector_bundle_validator(fgb_path: Path, pmtiles_path: Path) -> vector_asset.VectorValidationResult:

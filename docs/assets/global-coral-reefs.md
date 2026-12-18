@@ -75,15 +75,6 @@ feature_identity:
   - geometry_hash
   - properties_hash
 feature_metadata:
-  group_search:
-    kind: metadata_group
-    group_by: METADATA_I
-    names:
-    - NAME
-    - ORIG_NAME
-    exclude:
-    - Not Reported
-    - '0'
   storage: metadata_sidecar_v1
   feature_id_column: feature_id
   geometry_hash_column: geometry_hash

@@ -39,32 +39,11 @@ class IsSchemaTargetTests(unittest.TestCase):
         root = CANONICAL_PATH.rsplit("/", 1)[0]
         plan = {"asset_slug": "demo-asset", "promotions": [make_promotion(destination_uri=f"{root}/demo-asset{suffix}")
             for suffix in (".metadata-translations.csv.gz", ".metadata.es.ndjson.gz", ".metadata.fr.ndjson.gz", ".manifest.json")]}
-        with (
-            mock.patch.dict(os.environ, {"SHARED_DATASETS_BUCKET": BUCKET}),
-            mock.patch.object(publish_workflow, "load_plan", return_value=plan),
-            mock.patch.object(publish_workflow, "catalog_row", return_value={"translation_locales": "es;fr"}) as row,
-            mock.patch.object(publish_workflow.subprocess, "run") as process,
-            mock.patch.object(gcs_asset, "get_client") as client,
-        ):
-            download = client.return_value.bucket.return_value.blob.return_value.download_as_bytes
-            download.return_value = b"{}"
+        with mock.patch.dict(os.environ, {"SHARED_DATASETS_BUCKET": BUCKET}), mock.patch.object(publish_workflow, "load_plan", return_value=plan), mock.patch.object(publish_workflow, "catalog_row", return_value={"translation_locales": "es;fr"}), mock.patch.object(publish_workflow.subprocess, "run") as process, mock.patch.object(gcs_asset, "get_client") as client:
+            client.return_value.bucket.return_value.blob.return_value.download_as_bytes.return_value = b"{}"
             with self.assertRaises(model.ReleaseFeatureModelError):
                 publish_workflow.main(["promote", "--plan-json", "unused.json"])
             process.assert_not_called()
-
-            # A same-date correction must not rebind the old search to new metadata.
-            row.return_value = {"access_tier": "public"}
-            base = root.removesuffix("/latest")
-            release = f"{base}/releases/2026-05-01/demo-asset"
-            plan["promotions"] = [make_promotion(destination_uri=uri) for uri in (
-                release + ".metadata.ndjson.gz", release + ".manifest.json", f"{base}/runs/2026-05-01.json",
-            )]
-            search = {"role": "search", "path": release + ".search.json.gz"}
-            for field in ("release_paths", "artifacts"):
-                download.return_value = json.dumps({field: [search]}).encode()
-                with self.subTest(field=field), self.assertRaisesRegex(PublicationError, "search"):
-                    publish_workflow.main(["promote", "--plan-json", "unused.json"])
-                process.assert_not_called()
 
     def test_owned_translation_adapter_requires_protected_immutable_authority(self):
         from scripts import dataset_mutation_authorization as auth

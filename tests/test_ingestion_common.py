@@ -545,7 +545,6 @@ class GcsPublisherTests(unittest.TestCase):
         second.exists = True
         second.generation = 6
         second.size = 21
-        bucket.blob("asset/releases/2026-05-01/asset.search.json.gz").exists = True
 
         index = release_index.rebuild_index_from_bucket(
             bucket,
@@ -558,7 +557,6 @@ class GcsPublisherTests(unittest.TestCase):
         self.assertEqual([item["date"] for item in index["releases"]], ["2026-05-01", "2026-04-01"])
         self.assertEqual(index["latest_release"]["files"][0]["path"], "gs://test-bucket/asset/releases/2026-05-01/asset.fgb")
         self.assertEqual(index["latest_release"]["files"][0]["generation"], 8)
-        self.assertEqual(len(index["latest_release"]["files"]), 1)
         self.assertEqual(index["latest_run"]["status"], "success")
         self.assertNotIn("run_record_path", index["latest_run"])
 
@@ -629,9 +627,6 @@ class GcsPublisherTests(unittest.TestCase):
 
         bucket = FakeBucket()
         record = valid_metadata_contract_record(FakeAsset(), "2026-05-01")
-        record["asset_slug"] = "asset"
-        record["release_paths"].append({"path": record["release_path"] + "asset.search.json.gz", "generation": 7})
-        record["sha256"]["search"] = "f" * 64
         metadata = record["release_paths"][2]
         metadata["sha256"] = "sha256:" + record["sha256"]["metadata"]
         record["artifacts"] = [{"path": metadata["path"], "sha256": metadata["sha256"]}]
@@ -639,32 +634,22 @@ class GcsPublisherTests(unittest.TestCase):
             blob = bucket.blob(entry["path"].removeprefix("gs://test-bucket/"))
             blob.exists = True
             blob.generation = entry["generation"]
-            blob.size = entry["size"] = 100
             role = release_index.infer_format(blob.name)
             blob.metadata = {f"{role}_sha256": "sha256:" + record["sha256"][role]}
         run = bucket.blob("asset/runs/2026-05-01.json")
         run.exists = True
         run.text = json.dumps(record)
-        row = {"asset_slug": "asset", "access_tier": "public", "canonical_path": "gs://test-bucket/asset/latest/asset.fgb"}
+        row = {"asset_slug": "test-asset", "canonical_path": "gs://test-bucket/asset/latest/asset.fgb"}
 
         index = release_index.rebuild_index_from_bucket(bucket, row)
-        asset = SimpleNamespace(slug="asset", canonical_path=row["canonical_path"])
-        _validate_release_index(index, asset)
+        _validate_release_index(index, SimpleNamespace(slug="test-asset", canonical_path=row["canonical_path"]))
         for release in [index["latest_release"], *index["releases"]]:
             self.assertEqual([file["sha256"] for file in release["files"]], [record["sha256"][file["format"]] for file in release["files"]])
-            search = next(file for file in release["files"] if file["format"] == "search")
-            self.assertEqual(search["metadata_generation"], str(metadata["generation"]))
-        # A replacement on the same date must never inherit the old search binding.
-        source = bucket.blob("asset/releases/2026-05-01/asset.metadata.ndjson.gz")
-        source.generation += 1
-        source.metadata = None
-        replaced = release_index.rebuild_index_from_bucket(bucket, row)
-        self.assertEqual({f["format"] for f in replaced["latest_release"]["files"]}, set(record["sha256"]) - {"search"})
         # Even when requesting the FGB, a malformed companion remains invalid.
         sidecar = next(file for file in index["releases"][0]["files"] if file["format"] == "metadata")
         sidecar["sha256"] = "sha256:" + sidecar["sha256"]
         with self.assertRaisesRegex(CatalogLoadError, "64 hexadecimal"):
-            _validate_release_index(index, asset)
+            _validate_release_index(index, SimpleNamespace(slug="test-asset", canonical_path=row["canonical_path"]))
 
     def test_writer_normalizes_historical_checksums_without_mutating_input(self):
         bucket = FakeBucket()

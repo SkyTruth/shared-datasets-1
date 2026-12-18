@@ -30,7 +30,7 @@ from rich import print
 from rich.console import Console
 from rich.table import Table
 
-from ingestion.common import group_search, translation_source as translation_csv
+from ingestion.common import translation_source as translation_csv
 from ingestion.common.identity_reset import require_unmanaged_target
 from ingestion.common.publication import RUN_RECORD_NAME, is_protocol_namespace, protocol_path_kind
 
@@ -112,8 +112,6 @@ def ensure_expanded_local_path(path: Path, *, label: str) -> None:
 def content_type_for(path: Path, explicit: Optional[str]) -> Optional[str]:
     if explicit:
         return explicit
-    if path.name.endswith(group_search.SUFFIX):
-        return group_search.CONTENT_TYPE
     if path.name.lower().endswith(".csv.gz"):
         return translation_csv.CONTENT_TYPE
     if path.name.endswith(".ndjson.gz"):
@@ -192,7 +190,7 @@ def validate_asset_object_name(name: str, categories: dict[str, set[str]]) -> li
     if not rel:
         errors.append("asset root object is missing README.md/latest/releases/runs path")
         return errors
-    if rel == ["README.md"] or group_search.is_search_path(slug, "/".join(rel)):
+    if rel == ["README.md"]:
         return errors
     if rel[0] == "publications":
         if protocol_path_kind(name) is None:

@@ -35,7 +35,7 @@ Maintainer-only publishing and infrastructure procedures live in
 | Backend route issues restricted PMTiles cookies | TypeScript server entrypoint | Cookie signing uses Node crypto and should stay behind the app backend. |
 | App needs layer/search config | Catalog JSON plus either SDK | Preserve `access_tier`, `pmtiles_url`, citation, license, and freshness metadata. |
 | Browser needs public feature attributes | TypeScript `resolveSharedDatasetLayer` plus `fetchSharedDatasetMetadataRecords` | Resolve the layer and its release metadata sidecar together, then join clicked features by `feature_id`. |
-| Browser needs area or site selection | TypeScript `loadGroupSearch(layer)` | Search names or IDs and look up map clicks within one public release. |
+| App searches feature attributes | TypeScript [`searchMetadataRecords` and `groupMetadataRecords`](../api/typescript/README.md#search-feature-metadata) | Search selected properties in the loaded records. The app chooses whether to group results and which property defines membership. |
 | Browser needs private or internal feature attributes | App-owned backend signed metadata URL route or metadata API proxy | The backend authenticates, authorizes, validates the catalog sidecar, and returns app-approved metadata access. |
 | Backend has PMTiles feature IDs and needs full attributes | Release metadata sidecar, or Feature metadata API when serving is enabled | PMTiles intentionally carry only geometry plus `feature_id`; full metadata is release-scoped and keyed by feature ID. |
 
@@ -237,57 +237,6 @@ when an index is definitively absent, but it returns no dated lineage or metadat
 join. Invalid/unavailable indexes and explicit missing releases fail rather than
 silently changing to latest. See the [TypeScript layer contract](../api/typescript/README.md#layer-and-metadata-resolution)
 for nullable URL migration and exact signing examples.
-
-## Choose areas by name or map click
-
-Resolve the layer once. For a release with a `search` file, the SDK downloads
-that file on demand. You can use the same groups for text results and map
-clicks without downloading all the attributes. Your application chooses which
-groups to select.
-
-```ts
-import {loadGroupSearch, resolveSharedDatasetLayer} from '@skytruth/shared-datasets'
-
-const layer = await resolveSharedDatasetLayer('marine-regions-eez')
-const search = await loadGroupSearch(layer)
-if (search) {
-  const france = search.query('France').find(
-    choice => choice.kind === 'sovereign' && choice.code === 'FRA'
-  )
-  const groups = france?.groups ?? []
-  const counts = new Map<string, number>()
-  for (const group of groups) {
-    const type = group.polygon_type ?? 'Unspecified'
-    counts.set(type, (counts.get(type) ?? 0) + 1)
-  }
-
-  // The user chose just the French EEZ and Réunion.
-  const selected = groups.filter(g => ['5677', '8338'].includes(g.group_id))
-  const group_ids = [...new Set(selected.map(g => g.group_id))]
-  if (group_ids.length) console.log({asset_slug: search.assetSlug, group_ids})
-}
-```
-
-With the 2026-06-09 EEZ data, the sovereign choice covers 24 distinct groups,
-including France in the second slot of area 48945. The counts are 18 `200NM`,
-2 `Joint regime` and 4 `Overlapping claim`. To select a category, filter
-`groups` by its exact `polygon_type`. The separate territory choice covers
-3 groups and 6 area names contain “France”. Those sets overlap. The two
-selections above give `{"asset_slug":"marine-regions-eez","group_ids":["5677","8338"]}`.
-Skip a downstream request when the selection is empty.
-
-For a map click, use `search.byFeatureId(String(featureId))`. In the
-2026-12-01 WDPA Marine data, feature `2` belongs to site `2067`. Typing site
-ID `2` finds a different place. For coral, show the matching member name,
-group label and `feature_ids.length`. “Aldabra Atoll” selects all 7,203
-members of Coral group 80 in the 2026-06-10 data. These metadata groups can
-span disconnected locations and include points and polygons.
-
-These examples describe projections of the indicated inputs. Older releases
-can lack the file. In that case `loadGroupSearch` returns `null` and the map
-still works. A query with no matches returns `[]`, an unknown click returns
-`undefined`, and access or integrity failures throw. See the
-[SDK search contract](../api/typescript/README.md#group-search) for saved selections.
 
 ## PMTiles Browser Access
 
