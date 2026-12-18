@@ -35,6 +35,7 @@ Maintainer-only publishing and infrastructure procedures live in
 | Backend route issues restricted PMTiles cookies | TypeScript server entrypoint | Cookie signing uses Node crypto and should stay behind the app backend. |
 | App needs layer/search config | Catalog JSON plus either SDK | Preserve `access_tier`, `pmtiles_url`, citation, license, and freshness metadata. |
 | Browser needs public feature attributes | TypeScript `resolveSharedDatasetLayer` plus `fetchSharedDatasetMetadataRecords` | Resolve the layer and its release metadata sidecar together, then join clicked features by `feature_id`. |
+| App searches feature attributes | TypeScript [`searchMetadataRecords` and `groupMetadataRecords`](../api/typescript/README.md#search-feature-metadata) | Search selected properties in the loaded records. The app chooses whether to group results and which property defines membership. |
 | Browser needs private or internal feature attributes | App-owned backend signed metadata URL route or metadata API proxy | The backend authenticates, authorizes, validates the catalog sidecar, and returns app-approved metadata access. |
 | Backend has PMTiles feature IDs and needs full attributes | Release metadata sidecar, or Feature metadata API when serving is enabled | PMTiles intentionally carry only geometry plus `feature_id`; full metadata is release-scoped and keyed by feature ID. |
 

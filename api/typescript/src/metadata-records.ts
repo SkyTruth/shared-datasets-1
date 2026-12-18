@@ -309,3 +309,66 @@ export const fetchSharedDatasetMetadataRecords = async (url: string, options: Sh
   addMetadataRecord(pending + decoder.decode(), line, records, limits.maxRecords);
   return records;
 };
+
+type MetadataRecords = ReadonlyMap<string, SharedDatasetMetadataRecord>;
+
+export type SharedDatasetMetadataSearchOptions = {
+  query: string;
+  fields?: readonly string[];
+  exactFields?: readonly string[];
+};
+
+export type SharedDatasetMetadataHit = {
+  featureId: string;
+  record: SharedDatasetMetadataRecord;
+  matches: {field: string; value: string; exact: boolean}[];
+};
+
+function propertyText({properties}: SharedDatasetMetadataRecord, field: string): string {
+  if (!properties || !Object.hasOwn(properties, field)) return '';
+  const value = properties[field];
+  if (typeof value === 'string') return value.trim();
+  return typeof value === 'number' && Number.isFinite(value) ? String(value) : '';
+}
+
+const fold = (value: string) => value.normalize('NFC').toLowerCase();
+
+/** One hit per feature, in input order. A match is exact when the entire value matches. */
+export function searchMetadataRecords(
+  records: MetadataRecords,
+  {query, fields = [], exactFields = []}: SharedDatasetMetadataSearchOptions
+): SharedDatasetMetadataHit[] {
+  const columns = [...fields, ...exactFields];
+  if (!columns.length || columns.some(field => !field.trim()) || new Set(columns).size !== columns.length) {
+    throw new TypeError('Specify at least one nonblank field and list each field only once');
+  }
+  const term = fold(query.trim());
+  if (!term) return [];
+  const hits: SharedDatasetMetadataHit[] = [];
+  for (const [featureId, record] of records) {
+    const matches: SharedDatasetMetadataHit['matches'] = [];
+    for (const field of columns) {
+      const value = propertyText(record, field);
+      if (!value) continue;
+      const text = fold(value);
+      const exact = text === term;
+      if (exact || (text.includes(term) && !exactFields.includes(field))) matches.push({field, value, exact});
+    }
+    if (matches.length) hits.push({featureId, record, matches});
+  }
+  return hits;
+}
+
+/** Index all features by the caller's chosen property, preserving case and leading zeros. */
+export function groupMetadataRecords(records: MetadataRecords, field: string): Map<string, string[]> {
+  if (!field.trim()) throw new TypeError('Specify a nonblank grouping field');
+  const groups = new Map<string, string[]>();
+  for (const [featureId, record] of records) {
+    const key = propertyText(record, field);
+    if (!key) continue;
+    const members = groups.get(key);
+    if (members) members.push(featureId);
+    else groups.set(key, [featureId]);
+  }
+  return groups;
+}

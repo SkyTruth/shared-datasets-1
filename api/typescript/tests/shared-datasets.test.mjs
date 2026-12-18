@@ -23,6 +23,7 @@ import {
   getPmtilesFetchCredentials,
   getPmtilesTier,
   getSharedDatasetAccessTier,
+  groupMetadataRecords,
   isPrivatePmtilesUrl,
   normalizeSharedDatasetMetadataLocale,
   normalizeSharedDatasetAssetSlug,
@@ -35,6 +36,7 @@ import {
   resolveSharedDatasetPmtilesRefs,
   resolveSharedDatasetPmtilesRefsFromCatalogJson,
   resolveSharedDatasetMetadataSidecar,
+  searchMetadataRecords,
   sharedDatasetArtifactUrlFromGsUri,
   ensurePmtilesCdnSession
 } from '@skytruth/shared-datasets';
@@ -486,6 +488,30 @@ test('resolves layers with release-pinned metadata sidecars', async () => {
     }),
     /Unable to load shared dataset release index/
   );
+});
+
+test('searches only requested metadata fields and keeps matches separate from group membership', () => {
+  const records = parseSharedDatasetMetadataRecords([
+    {feature_id: '254', properties: {NAME: 'Île de Réunion', TERRITORY2: 'Réunion', SITE_ID: 80}},
+    {feature_id: '255', properties: {NAME: 'Other', SITE_ID: ' 80 '}},
+    {feature_id: '80', properties: {NAME: 'Elsewhere', SITE_ID: '080', NOTES: 'Réunion'}},
+    {feature_id: '9', properties: {NAME: ['Réunion'], SITE_ID: ' '}},
+    {feature_id: '10'}
+  ].map(record => JSON.stringify(record)).join('\n'));
+  const fields = ['NAME', 'TERRITORY2'];
+  assert.deepEqual(searchMetadataRecords(records, {query: ' RE\u0301UNION ', fields}), [{
+    featureId: '254', record: records.get('254'), matches: [
+      {field: 'NAME', value: 'Île de Réunion', exact: false},
+      {field: 'TERRITORY2', value: 'Réunion', exact: true}
+    ]
+  }]);
+  for (const query of ['reunion', '.*', ' ']) assert.deepEqual(searchMetadataRecords(records, {query, fields}), []);
+  const hits = searchMetadataRecords(records, {query: '80', exactFields: ['SITE_ID']});
+  assert.deepEqual(hits.map(hit => hit.featureId), ['254', '255']);
+  assert.deepEqual(groupMetadataRecords(records, 'SITE_ID'), new Map([['80', ['254', '255']], ['080', ['80']]]));
+  assert.throws(() => searchMetadataRecords(records, {query: '80', fields: []}), /field/i);
+  assert.throws(() => searchMetadataRecords(records, {query: '80', fields, exactFields: ['NAME']}), /field/i);
+  assert.throws(() => groupMetadataRecords(records, ' '), /field/i);
 });
 
 test('fetches and parses gzip NDJSON metadata sidecars into feature_id maps', async () => {
