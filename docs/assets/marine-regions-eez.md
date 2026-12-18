@@ -76,6 +76,18 @@ feature_identity:
   source_fields:
   - MRGID
 feature_metadata:
+  group_search:
+    kind: area
+    group_by: MRGID
+    names:
+    - GEONAME
+    polygon_type: POL_TYPE
+    sovereign:
+    - SOVEREIGN
+    - ISO_SOV
+    territory:
+    - TERRITORY
+    - ISO_TER
   storage: metadata_sidecar_v1
   feature_id_column: feature_id
   geometry_hash_column: geometry_hash

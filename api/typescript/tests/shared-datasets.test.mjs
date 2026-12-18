@@ -24,6 +24,7 @@ import {
   getPmtilesTier,
   getSharedDatasetAccessTier,
   isPrivatePmtilesUrl,
+  loadGroupSearch,
   normalizeSharedDatasetMetadataLocale,
   normalizeSharedDatasetAssetSlug,
   parseSharedDatasetMetadataRecords,
@@ -1079,6 +1080,7 @@ test('coherent release selections never combine aliases, dates or generations', 
     fetchReleaseIndexJson: async () => index
   });
   const old = await resolve(fixture.index);
+  assert.equal(await loadGroupSearch(old), null);
   assert.equal(old.resolvedRelease, '2026-01-01');
   assert.match(old.ref.url, /releases\/2026-01-01\/example-layer.pmtiles\?generation=101$/);
   assert.match(old.sidecar.url, /generation=102$/);
@@ -1090,10 +1092,72 @@ test('coherent release selections never combine aliases, dates or generations', 
   assert.equal(bare.sidecar, null);
   for (const tier of ['private', 'internal']) {
     const restricted = await resolve(fixture.index, '2026-01-01', tier);
+    await assert.rejects(loadGroupSearch(restricted), /requires public access/);
     assert.equal(restricted.ref.url, null);
     assert.equal(restricted.pmtiles.generation, '101');
     assert.equal(restricted.sidecar.url, null);
   }
+});
+
+test('group search uses the captured canonical release and keeps country choices separate from direct hits', async () => {
+  const {asset, index} = JSON.parse(await readFile(path.resolve(packageRoot, '../../tests/fixtures/historical-consumers.json')));
+  const release = index.releases[1];
+  release.rows = 3;
+  const source = release.files[2];
+  const france = {name: 'France', code: 'FRA'};
+  const payload = {
+    schema_version: 1, asset_slug: asset.slug, release: release.date, metadata_sha256: source.sha256,
+    group_by: 'area_id', kind: 'area', groups: [
+      {group_id: '02', label: 'Île de France', feature_ids: ['254', '255'], aliases: ['France East'],
+        sovereigns: [france, france], territories: [france], polygon_type: 'Joint regime', member_ids: ['02_1', '02_2']},
+      {group_id: '254', label: 'Other', feature_ids: ['02'], aliases: [], sovereigns: [france], territories: [{name: 'Réunion'}]}
+    ]
+  };
+  const file = {format: 'search', generation: '9007199254740993', metadata_generation: '102',
+    path: source.path.replace('.metadata.ndjson.gz', '.search.json.gz')};
+  release.files.push({...source, generation: 105, locale: 'fr', path: source.path.replace('.ndjson', '.fr.ndjson')}, file);
+  const options = {bucketName: 'example-bucket', locale: 'fr', version: release.date,
+    fetchJson: async () => ({assets: [asset]}), fetchReleaseIndexJson: async () => index};
+  let requests = 0;
+  const load = async (overrides = {}) => {
+    const bytes = gzipSync(JSON.stringify(payload));
+    file.size = bytes.length;
+    file.sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+    const layer = await resolveSharedDatasetLayer(asset.slug, options);
+    assert.equal(layer.sidecar.generation, '105');
+    return loadGroupSearch(layer, {...options, fetchBytes: async url => {
+      requests++;
+      assert.match(url, /2026-01-01\/example-layer\.search\.json\.gz\?generation=9007199254740993$/);
+      return Uint8Array.from(bytes).buffer;
+    }, ...overrides});
+  };
+  const search = await load();
+  assert.equal(search.searchGeneration, file.generation);
+  assert.equal(search.metadataGeneration, '102');
+  const [sovereign, territory, direct] = search.query(' FrAnCe ');
+  assert.equal(sovereign.kind, 'sovereign');
+  assert.deepEqual(sovereign.groups.map(g => g.group_id), ['02', '254']);
+  assert.equal(territory.kind, 'territory');
+  assert.equal(territory.groups.length, 1);
+  assert.deepEqual(direct.matches.map(m => m.kind), ['label', 'alias']);
+  assert.equal(search.byFeatureId('255'), direct.groups[0]);
+  assert.equal(search.byFeatureId('254'), search.query('02_1')[0].groups[0]);
+  assert.equal(search.byFeatureId('02'), search.query('254')[0].groups[0]);
+  assert.equal(search.byFeatureId('absent'), undefined);
+  assert.equal(search.query('fra')[0].value, 'FRA');
+  assert.equal(search.query('réu')[0].value, 'Réunion');
+  for (const query of ['2', '02_', 'reunion', '  ', '.*']) assert.deepEqual(search.query(query), []);
+  file.metadata_generation = '105';
+  await assert.rejects(load(), /generation mismatch/);
+  assert.equal(requests, 1);
+  file.metadata_generation = '102';
+  await assert.rejects(load({maxExpandedBytes: 8}), /maxExpandedBytes/);
+  await assert.rejects(load({fetchBytes: async () => new ArrayBuffer(file.size)}), /SHA-256 mismatch/);
+  payload.metadata_sha256 = 'b'.repeat(64);
+  await assert.rejects(load(), /metadata SHA-256 mismatch/);
+  payload.metadata_sha256 = source.sha256;
+  payload.groups[1].feature_ids = ['255'];
+  await assert.rejects(load(), /duplicate feature ID/);
 });
 
 test('exact layers reject invalid identity and ambiguous variants while preserving optional metadata', async () => {

@@ -126,6 +126,7 @@ class LocalComplianceAuditTests(unittest.TestCase):
             ".metadata.ndjson.gz",
             ".metadata.es.ndjson.gz",
             ".metadata.pt_br.ndjson.gz",
+            ".search.json.gz",
             ".schema.json",
             ".manifest.json",
         )
@@ -142,6 +143,9 @@ class LocalComplianceAuditTests(unittest.TestCase):
             )
 
         self.assertNotIn("approved-format", {finding.check for finding in findings})
+        for rel in ("latest/wrong.search.json.gz", "releases/2026-05-01/nested/example-asset.search.json.gz"):
+            invalid = audit.validate_object_layout(root, blob_info(f"{root}/{rel}"), row)
+            self.assertIn("approved-format", {finding.check for finding in invalid})
 
     def test_legacy_feature_sidecars_are_rejected_under_latest_and_releases(self):
         root = "100-geographic-reference/110-boundaries/example-asset"

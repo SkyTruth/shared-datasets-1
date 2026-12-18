@@ -57,6 +57,15 @@ feature_identity:
   assignment_key:
   - SITE_PID
 feature_metadata:
+  group_search:
+    kind: site
+    group_by: SITE_ID
+    names:
+    - NAME
+    - NAME_ENG
+    member_id: SITE_PID
+    exclude:
+    - Unnamed
   storage: metadata_sidecar_v1
   feature_id_column: feature_id
   geometry_hash_column: geometry_hash

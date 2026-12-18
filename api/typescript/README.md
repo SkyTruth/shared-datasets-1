@@ -285,6 +285,47 @@ assets; for assets with very large sidecars, load lazily on first interaction
 and keep the parsed map cached. `parseSharedDatasetMetadataRecords` is exported
 separately for callers that fetch sidecar text themselves.
 
+## Group search
+
+In 0.16.0, public layers can opt into a release-specific search file. Load it
+once per layer and reuse the result for both typing and clicks.
+
+```ts
+import {loadGroupSearch, resolveSharedDatasetLayer} from '@skytruth/shared-datasets'
+
+const layer = await resolveSharedDatasetLayer('iho-world-seas')
+const search = await loadGroupSearch(layer)
+if (search) {
+  const choices = search.query('Mediterranean')
+  const ids = new Set(choices.flatMap(c => c.groups.map(g => g.group_id)))
+  const onClick = (featureId: string) => search.byFeatureId(featureId)
+}
+```
+
+- Direct choices have `kind: 'group'`, one group, and `matches` with a
+  `kind` and matched `value` for each label, alias, group ID or member ID.
+  Names use literal substring matching. IDs and country codes match exactly.
+  Queries ignore case and surrounding space and preserve accents.
+- A `sovereign` or `territory` choice has the matched value, available name
+  and code, and distinct groups. Keep these choices separate. An app can
+  display or select all groups with a given `polygon_type`. Deduplicate by
+  `group_id` across choices. A group exposes its label, aliases, feature IDs
+  and optional member IDs. A feature ID is a lookup key, never a default
+  group ID.
+- Blank and unmatched queries return `[]`. An unknown click returns
+  `undefined`. A public release without search returns `null`. Restricted
+  access rejects before download. A missing or corrupt advertised file rejects.
+  The SDK never retries a different release.
+- The loader reads the layer's captured index, even when the displayed
+  metadata is localized. It checks the canonical metadata generation and
+  SHA-256, the identity contract when present, and the size and SHA-256 of
+  the pinned search file. Options include `signal`, `fetchBytes`,
+  `maxCompressedBytes`, `maxExpandedBytes`, `bucketName` and `artifactBaseUrl`.
+  Pass the same bucket and artifact base overrides used to resolve the layer.
+- Save `assetSlug`, `release`, `metadataGeneration`, `searchGeneration` and
+  `identityContract` with selected group IDs. Check them before reusing a
+  selection. The existing portable snapshot format is unchanged.
+
 ## Metadata Artifact Helpers
 
 Release indexes list metadata sidecars for feature-inspector fields. Public

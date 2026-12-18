@@ -29,6 +29,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts import catalog_csv
+from ingestion.common import group_search
 from ingestion.common.identity_reset import ASSET_ROOTS, require_unmanaged_target
 from ingestion.common.publication import is_protocol_namespace, require, split_uri
 
@@ -89,6 +90,13 @@ def validate_translation_bundles(plan: dict[str, Any], row: dict[str, str] | Non
 def validate_publish_plan(plan):
     require("publication_recovery" not in plan, "owned check-in recovery requires the protected control installer")
     row = catalog_row(plan["asset_slug"])
+    for item in plan["promotions"]:
+        target = item["destination_uri"]
+        if target.endswith(group_search.SUFFIX):
+            require(row is not None and row.get("access_tier") == "public", "search requires a public asset")
+            root = row["canonical_path"].split("/latest/")[0] + "/"
+            require(group_search.is_search_path(plan["asset_slug"], target.removeprefix(root)),
+                    "search must belong to the selected asset")
     validate_translation_bundles(plan, row)
     if plan["asset_slug"] in ASSET_ROOTS:
         from ingestion.common.identity_reset import translation_update_release
@@ -96,6 +104,57 @@ def validate_publish_plan(plan):
         require(not plan.get("release_index_asset_slugs"), "owned translation edits cannot rebuild other release indexes")
     else:
         require_unmanaged_plan(plan)
+    return row
+
+
+def verify_staged_search(plan, client):
+    """Check the reviewed release inputs before copying any search bytes."""
+    from ingestion.common.release_index import path_from_info
+    from scripts.finalize_promoted_release_metadata import manifest_destination_uris, run_record_destination_uris
+
+    targets = {p["destination_uri"]: p for p in plan["promotions"]}
+    slug = plan["asset_slug"]
+
+    def read(uri):
+        require(uri in targets, f"search bundle is missing {uri}")
+        item = targets[uri]
+        bucket, name = split_uri(item["source_uri"])
+        gen = int(item["source_generation"])
+        return client.bucket(bucket).blob(name, generation=gen).download_as_bytes(if_generation_match=gen)
+
+    # Finalization replaces recorded generations with live ones. A correction
+    # must not carry the previous search forward under a new metadata generation.
+    documents = {uri: json.loads(read(uri)) for uri in run_record_destination_uris(plan) + manifest_destination_uris(plan)}
+    for uri, document in documents.items():
+        field = "artifacts" if uri.endswith(".manifest.json") else "release_paths"
+        for entry in document.get(field) or []:
+            path = path_from_info(entry)
+            if path.endswith(group_search.SUFFIX) and path not in targets:
+                metadata = path.removesuffix(group_search.SUFFIX) + ".metadata.ndjson.gz"
+                require(metadata not in targets, f"metadata replacement must include search or remove its reference from {uri}")
+
+    searches = [uri for uri in targets if uri.endswith(group_search.SUFFIX)]
+    if not searches:
+        return
+    dated = [uri for uri in searches if "/releases/" in uri]
+    require(len(dated) == 1, "search requires one dated release")
+    base = dated[0].removesuffix(group_search.SUFFIX)
+    root, tail = base.rsplit("/releases/", 1)
+    date = tail.split("/")[0]
+    manifest_uri = base + ".manifest.json"
+    require(manifest_uri in documents, f"search bundle is missing {manifest_uri}")
+    manifest = documents[manifest_uri]
+    require(manifest["asset_slug"] == slug and manifest["release"] == date, "search manifest release mismatch")
+    data = read(dated[0])
+    path = group_search.verify_search(read(base + ".metadata.ndjson.gz"), manifest, data)
+    require(path == dated[0], "search manifest belongs to another asset root")
+    for uri in searches:
+        if uri != dated[0]:
+            require(uri == f"{root}/latest/{slug}{group_search.SUFFIX}" and read(uri) == data,
+                    "latest search must match the release")
+    run_uri = f"{root}/runs/{date}.json"
+    require(run_uri in documents, f"search bundle is missing {run_uri}")
+    group_search.verify_run(documents[run_uri], manifest)
 
 
 def promote_owned_translations(plan):
@@ -385,11 +444,12 @@ def command_promote(args: argparse.Namespace) -> int:
 
     plan = load_plan(args.plan_json)
     asset_slug = plan["asset_slug"]
-    row = catalog_row(asset_slug)
-    validate_publish_plan(plan)
+    row = validate_publish_plan(plan)
     if asset_slug in ASSET_ROOTS:
         promote_owned_translations(plan)
         return 0
+    if any(item["destination_uri"].endswith((group_search.SUFFIX, ".metadata.ndjson.gz")) for item in plan["promotions"]):
+        verify_staged_search(plan, gcs_asset.get_client())
     if row and row.get("translation_locales"):
         from ingestion.common import release_feature_model as model
         # Validate all prepared coverage manifests before the first copy. The

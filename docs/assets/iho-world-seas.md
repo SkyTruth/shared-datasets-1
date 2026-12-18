@@ -55,6 +55,11 @@ feature_identity:
   source_fields:
   - MRGID
 feature_metadata:
+  group_search:
+    kind: area
+    group_by: MRGID
+    names:
+    - NAME
   storage: metadata_sidecar_v1
   feature_id_column: feature_id
   geometry_hash_column: geometry_hash

@@ -78,6 +78,13 @@ If more than one asset could match, ask before staging bytes.
 If the asset is cron-owned, do not bypass the job with a manual upload unless
 explicitly asked for a corrective publish; use `deploy-scheduled-ingestion`.
 
+For public vectors with `feature_metadata.group_search`, search is optional
+per release. To include it, follow [grouped search preparation](../../../docs/standards/asset-layout-and-formats.md#optional-grouped-search)
+before the dry run. Put the generated file and updated manifest in `PUBLISH_DIR`
+and stage the dated search, canonical metadata, manifest and updated run record
+together. For a same-date correction, rebuild search or remove its references
+from the prepared manifest and run record. Never reuse the old binding.
+
 ```bash
 uv run python scripts/gcs_asset.py list "$ASSET_URI"
 uv run python scripts/gcs_asset.py stat "$LATEST_URI"

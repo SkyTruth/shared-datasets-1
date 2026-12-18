@@ -262,9 +262,11 @@ export const parseSharedDatasetMetadataRecords = (ndjsonText: string): Map<strin
   return records;
 };
 
-/** Bounded download and incremental NDJSON decoding. Custom loaders must honor
- * their supplied signal/budget; their returned bytes are checked again here. */
-export const fetchSharedDatasetMetadataRecords = async (url: string, options: SharedDatasetMetadataRecordsOptions = {}): Promise<Map<string, SharedDatasetMetadataRecord>> => {
+/** Internal transport shared by incremental NDJSON and single-document search. */
+export async function readArtifactText(
+  url: string, options: SharedDatasetMetadataRecordsOptions, accept: (text: string) => void,
+  label: 'Metadata' | 'Group search' = 'Metadata'
+) {
   const limits = {...DEFAULT_METADATA_LIMITS};
   for (const key of Object.keys(limits) as (keyof typeof limits)[]) {
     const value = options[key] ?? limits[key];
@@ -278,34 +280,48 @@ export const fetchSharedDatasetMetadataRecords = async (url: string, options: Sh
     buffer = await (options.fetchBytes ?? defaultFetchBytes)(url, {signal: options.signal, maxBytes: limits.maxCompressedBytes});
   } catch (error) {
     options.signal?.throwIfAborted();
+    if (label === 'Group search') throw error;
     throw new SharedDatasetCatalogResolutionError(`Unable to load shared dataset metadata sidecar: ${getErrorMessage(error)}`);
   }
   options.signal?.throwIfAborted();
   if (buffer.byteLength > limits.maxCompressedBytes) throw metadataBudgetError('maxCompressedBytes');
-  if (options.expectedSize != null && buffer.byteLength !== options.expectedSize) throw new SharedDatasetCatalogResolutionError('Metadata size mismatch');
+  if (options.expectedSize != null && buffer.byteLength !== options.expectedSize) throw new SharedDatasetCatalogResolutionError(`${label} size mismatch`);
   if (options.expectedSha256 != null) {
     const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', buffer))].map(x => x.toString(16).padStart(2, '0')).join('');
-    if (hash !== options.expectedSha256) throw new SharedDatasetCatalogResolutionError('Metadata SHA-256 mismatch');
+    if (hash !== options.expectedSha256) throw new SharedDatasetCatalogResolutionError(`${label} SHA-256 mismatch`);
   }
   const bytes = new Uint8Array(buffer);
   const gzip = isGzipBytes(bytes);
-  if (options.requireGzip && !gzip) throw new SharedDatasetCatalogResolutionError('Captured metadata must be gzip NDJSON');
+  if (options.requireGzip && !gzip) throw new SharedDatasetCatalogResolutionError(
+    label === 'Metadata' ? 'Captured metadata must be gzip NDJSON' : 'Group search must be gzip JSON'
+  );
   let stream = new Blob([bytes]).stream();
   if (gzip) stream = stream.pipeThrough(new DecompressionStream('gzip'));
-  const records = new Map<string, SharedDatasetMetadataRecord>();
   const decoder = new TextDecoder('utf-8', {fatal: true});
-  let expanded = 0, pending = '', line = 1;
+  let expanded = 0;
   await readChunks(stream, options.signal, chunk => {
     expanded += chunk.byteLength;
     if (expanded > limits.maxExpandedBytes) throw metadataBudgetError('maxExpandedBytes');
-    pending += decoder.decode(chunk, {stream: true});
+    accept(decoder.decode(chunk, {stream: true}));
+  });
+  accept(decoder.decode());
+}
+
+/** Bounded download and incremental NDJSON decoding. Custom loaders must honor
+ * their supplied signal/budget; their returned bytes are checked again here. */
+export const fetchSharedDatasetMetadataRecords = async (url: string, options: SharedDatasetMetadataRecordsOptions = {}): Promise<Map<string, SharedDatasetMetadataRecord>> => {
+  const records = new Map<string, SharedDatasetMetadataRecord>();
+  const maxRecords = options.maxRecords ?? DEFAULT_METADATA_LIMITS.maxRecords;
+  let pending = '', line = 1;
+  await readArtifactText(url, options, text => {
+    pending += text;
     let start = 0;
     for (let end = pending.indexOf('\n'); end >= 0; end = pending.indexOf('\n', start)) {
-      addMetadataRecord(pending.slice(start, end), line++, records, limits.maxRecords);
+      addMetadataRecord(pending.slice(start, end), line++, records, maxRecords);
       start = end + 1;
     }
     pending = pending.slice(start);
   });
-  addMetadataRecord(pending + decoder.decode(), line, records, limits.maxRecords);
+  addMetadataRecord(pending, line, records, maxRecords);
   return records;
 };

@@ -35,7 +35,7 @@ from scripts.raster_asset import (
     RASTER_SOURCE_EXTENSIONS,
     validate_zarr_manifest_payload,
 )
-from ingestion.common import release_feature_model
+from ingestion.common import group_search, release_feature_model
 from ingestion.common import translation_source as translation_csv
 from scripts.operational_safety_check import FRESHNESS_DAYS as SCHEDULE_FRESHNESS_DAYS, fresh_activity
 from ingestion.common.publication import RUN_RECORD_NAME, protocol_path_kind
@@ -561,7 +561,7 @@ def validate_object_layout(root: str, blob: BlobInfo, row: Optional[Dict[str, st
     hint = uploader_hint(blob)
     fmt = row_format(row)
 
-    if rel == "README.md":
+    if rel == "README.md" or group_search.is_search_path(Path(root).name, rel):
         return findings
     if parts and parts[0] == "publications" and protocol_path_kind(blob.name) is not None:
         return findings
